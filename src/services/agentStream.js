@@ -4,7 +4,7 @@ const TERMINAL_TYPES = new Set(['done', 'error', 'stopped'])
 
 export class AgentStreamGapError extends Error {
   constructor(expected, received) {
-    super(`Agent stream sequence gap: expected ${expected}, received ${received}`)
+    super(`Agent stream 序號不連續：預期 ${expected}，收到 ${received}`)
     this.name = 'AgentStreamGapError'
     this.expected = expected
     this.received = received
@@ -86,7 +86,7 @@ const parseFrame = (frame) => {
   if (!dataLines.length) return null
   const event = JSON.parse(dataLines.join('\n'))
   if (event.version !== 1) {
-    throw new Error(`Unsupported agent stream version: ${event.version}`)
+    throw new Error(`不支援的 Agent stream 版本：${event.version}`)
   }
   return event
 }
@@ -94,10 +94,10 @@ const parseFrame = (frame) => {
 
 export async function* readSseEvents(response) {
   if (!response.ok) {
-    throw new Error(`Agent stream request failed with status ${response.status}`)
+    throw new Error(`Agent stream 要求失敗，狀態碼：${response.status}`)
   }
   if (!response.body) {
-    throw new Error('Agent stream response has no readable body')
+    throw new Error('Agent stream 回應沒有可讀取的內容。')
   }
 
   const reader = response.body.getReader()

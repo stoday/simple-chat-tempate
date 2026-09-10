@@ -198,7 +198,7 @@ defineExpose({
       <!-- Drag overlay -->
       <div v-if="isDragging" class="drag-overlay">
         <i class="ph ph-upload-simple"></i>
-        <span>Drop files here</span>
+        <span>將檔案拖放到這裡</span>
       </div>
       
       <!-- Hidden file input -->
@@ -211,10 +211,10 @@ defineExpose({
         style="display: none" 
         @change="handleFileSelect"
         :accept="acceptAttribute"
-        aria-label="Attach files"
+        aria-label="附加檔案"
       />
       
-      <button class="icon-btn attach-btn" @click="openFilePicker" title="Attach file">
+      <button class="icon-btn attach-btn" @click="openFilePicker" title="附加檔案">
         <i class="ph ph-paperclip"></i>
       </button>
 
@@ -229,9 +229,9 @@ defineExpose({
             <i class="ph ph-file"></i>
             <div class="file-meta">
               <span class="file-name">{{ file.name }}</span>
-              <span class="file-size">{{ (file.size / 1024).toFixed(1) }} KB · {{ file.type || 'unknown type' }}</span>
+              <span class="file-size">{{ (file.size / 1024).toFixed(1) }} KB · {{ file.type || '未知類型' }}</span>
             </div>
-            <button class="remove-file-btn" @click="removeFile(index)" type="button" title="Remove">
+            <button class="remove-file-btn" @click="removeFile(index)" type="button" title="移除">
               <i class="ph ph-x"></i>
             </button>
           </div>
@@ -239,9 +239,9 @@ defineExpose({
         <div v-if="isUploading" class="upload-progress">
           <div class="upload-progress__label">
             <i class="ph ph-arrow-up"></i>
-            <span>Uploading files… {{ roundedUploadProgress }}%</span>
+            <span>正在上傳檔案… {{ roundedUploadProgress }}%</span>
             <button type="button" class="cancel-upload-btn" @click="handleCancelUpload">
-              Cancel
+              取消
             </button>
           </div>
           <div class="upload-progress__track">
@@ -255,11 +255,11 @@ defineExpose({
           ref="textareaRef"
           v-model="prompt"
           class="prompt-input"
-          placeholder="Send a message..."
+          placeholder="傳送訊息..."
           rows="1"
           @keydown="handleKeydown"
           @input="autoResize"
-          aria-label="Message input"
+          aria-label="訊息輸入欄"
         ></textarea>
       </div>
 
@@ -268,7 +268,7 @@ defineExpose({
         class="icon-btn stop-btn"
         type="button"
         @click="handleStop"
-        title="Stop response"
+        title="停止回覆"
       >
         <i class="ph ph-hand-palm"></i>
       </button>
@@ -277,7 +277,7 @@ defineExpose({
         class="icon-btn send-btn" 
         :disabled="!canSend"
         @click="handleSend"
-        title="Send message"
+        title="傳送訊息"
       >
         <i class="ph ph-paper-plane-right"></i>
       </button>

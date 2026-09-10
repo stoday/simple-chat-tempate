@@ -218,7 +218,7 @@ export const useChatStore = defineStore('chat', () => {
       }
       return formatted
     } catch (err) {
-      error.value = err?.response?.data?.detail || err.message || 'Failed to load conversations'
+      error.value = err?.response?.data?.detail || '載入對話失敗。'
       if (!conversations.value.length) {
         const cached = loadCachedConversations()
         if (cached.length) {
@@ -288,7 +288,7 @@ export const useChatStore = defineStore('chat', () => {
       }
       return formatted
     } catch (err) {
-      error.value = err?.response?.data?.detail || err.message || 'Failed to load messages'
+      error.value = err?.response?.data?.detail || '載入訊息失敗。'
       throw err
     } finally {
       isLoadingHistory.value = false
@@ -327,7 +327,7 @@ export const useChatStore = defineStore('chat', () => {
       setMessagesForConversation(formatted.id, [])
       return formatted
     } catch (err) {
-      error.value = err?.response?.data?.detail || err.message || 'Failed to create chat'
+      error.value = err?.response?.data?.detail || '建立對話失敗。'
       throw err
     }
   }
@@ -354,7 +354,7 @@ export const useChatStore = defineStore('chat', () => {
         }
       }
     } catch (err) {
-      error.value = err?.response?.data?.detail || err.message || 'Failed to delete chat'
+      error.value = err?.response?.data?.detail || '刪除對話失敗。'
       throw err
     }
   }
@@ -375,7 +375,7 @@ export const useChatStore = defineStore('chat', () => {
       }
       return formatted
     } catch (err) {
-      error.value = err?.response?.data?.detail || err.message || 'Failed to rename chat'
+      error.value = err?.response?.data?.detail || '重新命名對話失敗。'
       throw err
     }
   }
@@ -383,7 +383,7 @@ export const useChatStore = defineStore('chat', () => {
   const sendMessage = async (text, files = []) => {
     const conversationId = activeChatId.value
     if (!conversationId) {
-      throw new Error('No conversation selected')
+      throw new Error('尚未選取對話。')
     }
     const trimmed = text?.trim() ?? ''
     const outgoingFiles = Array.isArray(files) ? files : []
@@ -456,7 +456,7 @@ export const useChatStore = defineStore('chat', () => {
     } catch (err) {
       const isCanceled = err?.code === 'ERR_CANCELED' || err?.message === 'canceled'
       if (!isCanceled) {
-        error.value = err?.response?.data?.detail || err.message || 'Failed to send message'
+        error.value = err?.response?.data?.detail || '傳送訊息失敗。'
       }
       throw err
     } finally {
@@ -506,7 +506,7 @@ export const useChatStore = defineStore('chat', () => {
         }
       }
     } catch (err) {
-      error.value = err?.response?.data?.detail || err.message || 'Failed to stop response'
+      error.value = err?.response?.data?.detail || '停止回覆失敗。'
       throw err
     }
   }
@@ -537,7 +537,7 @@ export const useChatStore = defineStore('chat', () => {
         const current = currentBucket?.find((message) => message.id === streamKey)
         if (!current || current.streamTerminal) return
         const token = localStorage.getItem('auth_token')
-        if (!token) throw new Error('Missing authentication token')
+        if (!token) throw new Error('缺少驗證 Token。')
         const baseUrl = (apiClient.defaults.baseURL || '/api').replace(/\/$/, '')
         try {
           for await (const event of streamAgentEvents({
@@ -562,7 +562,7 @@ export const useChatStore = defineStore('chat', () => {
             (message) => message.id === streamKey
           )
           if (latest?.streamTerminal) return
-          throw new Error('Agent stream closed before a terminal event')
+          throw new Error('Agent stream 在完成前中斷。')
         } catch (streamError) {
           if (controller.signal.aborted || streamError?.name === 'AbortError') return
           retryCount += 1
@@ -573,7 +573,7 @@ export const useChatStore = defineStore('chat', () => {
         }
       }
     } catch (streamError) {
-      error.value = streamError?.message || 'Agent stream failed'
+      error.value = streamError?.message || 'Agent stream 失敗。'
       schedulePendingRefresh(conversationId)
     } finally {
       if (activeStreamControllers.get(streamKey) === controller) {

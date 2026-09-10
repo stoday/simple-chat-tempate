@@ -1,0 +1,290 @@
+{
+  "schema_version": 1,
+  "diagram_type": "dataflow",
+  "meta": {
+    "title": "HeranChat 聊天與 Agent 串流資料流",
+    "output": "heranchat-chat-dataflow.html",
+    "viewBox": [1080, 640],
+    "quality_profile": "showcase",
+    "views": [
+      {
+        "id": "message_roundtrip",
+        "label": "訊息往返",
+        "focus": ["chat_input", "message_api", "sqlite", "agent", "event_bus", "sse", "chat_render"],
+        "note": "追蹤訊息建立、Agent 事件持久化與 SSE 呈現。"
+      },
+      {
+        "id": "rag_branch",
+        "label": "文件檢索分支",
+        "focus": ["agent", "rag", "file_store"],
+        "note": "只使用與目前 embedding model 相符且已完成索引的來源。"
+      },
+      {
+        "id": "sql_branch",
+        "label": "資料庫查詢分支",
+        "focus": ["agent", "sql_workflow", "mssql"],
+        "note": "查詢計畫與 SQL 驗證通過後才透過 ODBC 執行。"
+      }
+    ]
+  },
+  "stages": [
+    { "label": "使用者輸入" },
+    { "label": "API 與持久化" },
+    { "label": "Agent 處理" },
+    { "label": "模型與資料來源" },
+    { "label": "串流呈現" }
+  ],
+  "nodes": [
+    {
+      "id": "chat_input",
+      "type": "frontend",
+      "label": "Vue 聊天介面",
+      "sublabel": "Files + JWT",
+      "stage": 0,
+      "row": 0,
+      "tag": "multipart/form-data"
+    },
+    {
+      "id": "message_api",
+      "type": "backend",
+      "label": "POST /api/messages",
+      "sublabel": "Auth + create",
+      "stage": 1,
+      "row": 0,
+      "tag": "FastAPI"
+    },
+    {
+      "id": "sqlite",
+      "type": "database",
+      "label": "SQLite 業務資料",
+      "sublabel": "chat metadata",
+      "stage": 1,
+      "row": 2,
+      "tag": "WAL",
+      "width": 150
+    },
+    {
+      "id": "agent",
+      "type": "backend",
+      "label": "Akasha Agent Worker",
+      "sublabel": "history + tools",
+      "stage": 2,
+      "row": 0,
+      "tag": "ThreadPool",
+      "width": 170
+    },
+    {
+      "id": "event_bus",
+      "type": "messagebus",
+      "label": "版本化 Agent 事件",
+      "sublabel": "tool / delta / done",
+      "stage": 2,
+      "row": 4,
+      "tag": "sequence + replay",
+      "width": 150,
+      "yOffset": -80
+    },
+    {
+      "id": "model_provider",
+      "type": "external",
+      "label": "Model Provider",
+      "sublabel": "inference + embedding",
+      "stage": 3,
+      "row": 0,
+      "tag": "admin configured",
+      "width": 175
+    },
+    {
+      "id": "rag",
+      "type": "backend",
+      "label": "documents_rag_tool",
+      "sublabel": "Akasha retrieval",
+      "stage": 3,
+      "row": 1,
+      "tag": "indexed only"
+    },
+    {
+      "id": "file_store",
+      "type": "database",
+      "label": "RAG / 聊天檔案",
+      "sublabel": "/app/data files",
+      "stage": 3,
+      "row": 2,
+      "tag": "named volume",
+      "yOffset": -20
+    },
+    {
+      "id": "sql_workflow",
+      "type": "backend",
+      "label": "Text-to-SQL",
+      "sublabel": "Plan → Validate → Execute",
+      "stage": 3,
+      "row": 3,
+      "tag": "read query",
+      "width": 150,
+      "yOffset": -60
+    },
+    {
+      "id": "mssql",
+      "type": "database",
+      "label": "HERAN SQL Server",
+      "sublabel": "query rows",
+      "stage": 3,
+      "row": 4,
+      "tag": "ODBC 18",
+      "yOffset": -80
+    },
+    {
+      "id": "sse",
+      "type": "messagebus",
+      "label": "GET /messages/{id}/stream",
+      "sublabel": "live queue + replay",
+      "stage": 4,
+      "row": 4,
+      "tag": "text/event-stream",
+      "width": 180,
+      "yOffset": -80
+    },
+    {
+      "id": "chat_render",
+      "type": "frontend",
+      "label": "agentStream reducer",
+      "sublabel": "sequence reducer",
+      "stage": 4,
+      "row": 0,
+      "tag": "Pinia UI",
+      "width": 165
+    }
+  ],
+  "flows": [
+    {
+      "id": "input_api",
+      "from": "chat_input",
+      "to": "message_api",
+      "label": "訊息與附件",
+      "classification": "JWT protected",
+      "variant": "emphasis",
+      "labelDy": 53
+    },
+    {
+      "id": "api_state",
+      "from": "message_api",
+      "to": "sqlite",
+      "label": "訊息狀態",
+      "classification": "durable metadata",
+      "labelDy": 24
+    },
+    {
+      "id": "api_agent",
+      "from": "message_api",
+      "to": "agent",
+      "label": "歷史與提示",
+      "classification": "async worker",
+      "variant": "emphasis",
+      "labelDy": 53
+    },
+    {
+      "id": "agent_model",
+      "from": "agent",
+      "to": "model_provider",
+      "label": "prompt / tokens",
+      "classification": "configured provider",
+      "variant": "emphasis",
+      "route": "straight",
+      "labelAt": [636, 100]
+    },
+    {
+      "id": "files_rag",
+      "from": "file_store",
+      "to": "rag",
+      "label": "索引文件",
+      "classification": "retrieval source",
+      "labelAt": [745, 318]
+    },
+    {
+      "id": "rag_agent",
+      "from": "agent",
+      "to": "rag",
+      "label": "query / evidence",
+      "classification": "tool round-trip",
+      "labelAt": [590, 260]
+    },
+    {
+      "id": "mssql_sql",
+      "from": "mssql",
+      "to": "sql_workflow",
+      "label": "rows / error",
+      "classification": "ODBC result",
+      "labelAt": [820, 490]
+    },
+    {
+      "id": "sql_agent",
+      "from": "agent",
+      "to": "sql_workflow",
+      "label": "question / result",
+      "classification": "tool round-trip",
+      "labelAt": [610, 390]
+    },
+    {
+      "id": "agent_events",
+      "from": "agent",
+      "to": "event_bus",
+      "label": "Agent 事件",
+      "classification": "event envelope v1",
+      "variant": "emphasis",
+      "labelDy": 24
+    },
+    {
+      "id": "events_sqlite",
+      "from": "event_bus",
+      "to": "sqlite",
+      "label": "persist sequence",
+      "classification": "replayable",
+      "labelAt": [420, 430]
+    },
+    {
+      "id": "events_sse",
+      "from": "event_bus",
+      "to": "sse",
+      "label": "live + replay",
+      "classification": "authorised stream",
+      "variant": "emphasis",
+      "route": "bottom-channel"
+    },
+    {
+      "id": "sse_render",
+      "from": "sse",
+      "to": "chat_render",
+      "label": "SSE frames",
+      "classification": "gap checked",
+      "variant": "emphasis",
+      "labelAt": [960, 385]
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "主資料路徑",
+      "items": [
+        "POST /api/messages 先保存使用者訊息與 pending assistant，再啟動背景 Agent",
+        "前端以回覆 message_id 訂閱 SSE，不把等待狀態寫入對話文字"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "可恢復串流",
+      "items": [
+        "每個事件先取得遞增 sequence 並寫入 message_event",
+        "重新連線用 after_sequence 補送缺口，前端拒絕重複或跳號事件"
+      ]
+    },
+    {
+      "dot": "violet",
+      "title": "工具資料界線",
+      "items": [
+        "RAG 僅讀取索引完成且 embedding model 相符的文件",
+        "Text-to-SQL 先驗證計畫與 SQL，最多修復後才查詢 MSSQL"
+      ]
+    }
+  ]
+}

@@ -5,7 +5,7 @@ const props = defineProps({
   title: {
     type: String,
     required: true,
-    default: 'New Chat'
+    default: '新對話'
   },
   active: {
     type: Boolean,
@@ -81,7 +81,7 @@ const handleAction = (action) => {
     
     <!-- Actions Toggle -->
     <div class="actions-wrapper" v-if="!collapsed && !disabled">
-      <button ref="menuBtnRef" class="icon-btn menu-btn" @click="toggleMenu">
+      <button ref="menuBtnRef" class="icon-btn menu-btn" @click="toggleMenu" title="對話選單" aria-label="開啟對話選單">
         <i class="ph ph-dots-three"></i>
       </button>
 
@@ -94,11 +94,11 @@ const handleAction = (action) => {
         <div v-if="showMenu" class="dropdown-menu" :style="menuStyle">
           <button type="button" class="dropdown-item" @click.stop="handleAction('rename')">
             <i class="ph ph-pencil-simple"></i>
-            Rename
+            重新命名
           </button>
           <button type="button" class="dropdown-item delete" @click.stop="handleAction('delete')">
             <i class="ph ph-trash"></i>
-            Delete
+            刪除
           </button>
         </div>
       </Teleport>

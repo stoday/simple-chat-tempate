@@ -1,0 +1,172 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "HeranChat 系統架構",
+    "output": "heranchat-system-architecture.html",
+    "viewBox": [1390, 820],
+    "quality_profile": "showcase",
+    "views": [
+      {
+        "id": "request_path",
+        "label": "聊天請求主路徑",
+        "focus": ["user", "vue", "nginx", "fastapi", "agent", "model_provider"],
+        "note": "從瀏覽器的同源請求一路追到 Agent 與外部模型。"
+      },
+      {
+        "id": "durable_state",
+        "label": "持久化資料",
+        "focus": ["fastapi", "sqlite", "rag_engine", "file_store"],
+        "note": "區分 SQLite 結構化狀態與聊天、RAG 檔案。"
+      },
+      {
+        "id": "agent_tools",
+        "label": "Agent 工具分支",
+        "focus": ["agent", "rag_engine", "file_store", "sql_workflow", "mssql"],
+        "note": "檢視文件檢索與受驗證 Text-to-SQL 兩條工具路徑。"
+      }
+    ]
+  },
+  "components": [
+    {
+      "id": "user",
+      "type": "external",
+      "label": "使用者",
+      "sublabel": "Web browser",
+      "pos": [20, 350],
+      "size": [120, 64]
+    },
+    {
+      "id": "vue",
+      "type": "frontend",
+      "label": "Vue 3 SPA",
+      "sublabel": "Pinia / Axios / SSE",
+      "pos": [200, 350],
+      "size": [150, 64]
+    },
+    {
+      "id": "nginx",
+      "type": "cloud",
+      "label": "Nginx",
+      "sublabel": "SPA + proxy :80",
+      "pos": [420, 350],
+      "size": [150, 64]
+    },
+    {
+      "id": "fastapi",
+      "type": "backend",
+      "label": "FastAPI",
+      "sublabel": "API + SSE :8000",
+      "pos": [650, 350],
+      "size": [160, 64]
+    },
+    {
+      "id": "agent",
+      "type": "backend",
+      "label": "Akasha Agent",
+      "sublabel": "Thread-local tools",
+      "tag": "stream=true",
+      "pos": [900, 350],
+      "size": [170, 64]
+    },
+    {
+      "id": "model_provider",
+      "type": "external",
+      "label": "Model Provider",
+      "sublabel": "LLM + embeddings",
+      "pos": [1180, 350],
+      "size": [190, 64]
+    },
+    {
+      "id": "config",
+      "type": "external",
+      "label": "config.toml / .env",
+      "sublabel": "Brand / CORS / secrets",
+      "pos": [650, 80],
+      "size": [160, 64]
+    },
+    {
+      "id": "rag_engine",
+      "type": "backend",
+      "label": "文件 RAG",
+      "sublabel": "Akasha retrieval",
+      "pos": [900, 80],
+      "size": [170, 64]
+    },
+    {
+      "id": "file_store",
+      "type": "database",
+      "label": "File Store",
+      "sublabel": "chat_uploads / rag_files",
+      "tag": "/app/data",
+      "pos": [1180, 80],
+      "size": [190, 64]
+    },
+    {
+      "id": "sqlite",
+      "type": "database",
+      "label": "SQLite",
+      "sublabel": "chat / events / config",
+      "tag": "WAL",
+      "pos": [650, 620],
+      "size": [160, 64]
+    },
+    {
+      "id": "sql_workflow",
+      "type": "backend",
+      "label": "Text-to-SQL",
+      "sublabel": "Plan → Validate → Execute",
+      "tag": "repair ≤ 2",
+      "pos": [900, 620],
+      "size": [170, 64]
+    },
+    {
+      "id": "mssql",
+      "type": "database",
+      "label": "HERAN SQL Server",
+      "sublabel": "ODBC 18 query target",
+      "pos": [1180, 620],
+      "size": [190, 64]
+    }
+  ],
+  "connections": [
+    { "id": "user_vue", "from": "user", "to": "vue", "label": "操作聊天介面", "variant": "emphasis", "labelAt": [170, 430] },
+    { "id": "vue_nginx", "from": "vue", "to": "nginx", "label": "同源 HTTPS", "variant": "emphasis" },
+    { "id": "nginx_fastapi", "from": "nginx", "to": "fastapi", "label": "/api + /chat_uploads", "variant": "emphasis", "labelAt": [610, 300] },
+    { "id": "fastapi_agent", "from": "fastapi", "to": "agent", "label": "非同步產生回覆", "variant": "emphasis", "labelAt": [855, 430] },
+    { "id": "agent_model", "from": "agent", "to": "model_provider", "label": "推論 / embeddings", "variant": "emphasis" },
+    { "id": "config_fastapi", "from": "config", "to": "fastapi", "label": "啟動與部署設定", "variant": "dashed", "labelAt": [730, 240] },
+    { "id": "fastapi_sqlite", "from": "fastapi", "to": "sqlite", "label": "SQL：狀態與事件", "labelAt": [730, 520] },
+    { "id": "fastapi_rag", "from": "fastapi", "to": "rag_engine", "label": "管理 RAG 索引" },
+    { "id": "agent_rag", "from": "agent", "to": "rag_engine", "label": "documents_rag_tool" },
+    { "id": "rag_files", "from": "rag_engine", "to": "file_store", "label": "讀取已索引文件" },
+    { "id": "agent_sql", "from": "agent", "to": "sql_workflow", "label": "database_query_workflow_tool", "labelAt": [985, 520] },
+    { "id": "sql_mssql", "from": "sql_workflow", "to": "mssql", "label": "驗證後 ODBC 查詢" }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "正式入口",
+      "items": [
+        "Nginx 供應 Vue SPA，並將 /api 與 /chat_uploads 代理至 FastAPI",
+        "JWT 由前端附加到 REST 與 SSE 請求"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "持久化界線",
+      "items": [
+        "SQLite 保存業務狀態、message_event、LLM 與 MSSQL 設定",
+        "Docker named volume 保存 SQLite、聊天附件與 RAG 文件"
+      ]
+    },
+    {
+      "dot": "violet",
+      "title": "Agent 能力",
+      "items": [
+        "模型與 embedding provider 由資料庫設定，不在圖中綁定單一供應商",
+        "文件 RAG 與 Text-to-SQL 是獨立工具分支；SQL 必須先驗證再執行"
+      ]
+    }
+  ]
+}

@@ -24,7 +24,7 @@ const combinedError = computed(() => localError.value || error.value)
 const handleRegister = async () => {
   localError.value = ''
   if (password.value !== confirmPassword.value) {
-    localError.value = '兩次輸入的密碼不一致'
+    localError.value = '兩次輸入的密碼不一致。'
     return
   }
   try {
@@ -49,19 +49,19 @@ const handleRegister = async () => {
         <div class="logo-icon-wrapper">
           <i class="ph logo-icon" :class="config.branding.brand_icon"></i>
         </div>
-        <h1>Create Account</h1>
-        <p>Set up your {{ config.branding.title }} workspace</p>
+        <h1>建立帳號</h1>
+        <p>建立您的 {{ config.branding.title }} 工作空間</p>
       </div>
       
       <form @submit.prevent="handleRegister" class="login-form">
         <div class="form-group">
-          <label class="sr-only">Display Name</label>
+          <label class="sr-only">顯示名稱</label>
           <div class="input-icon-wrapper">
             <i class="ph ph-user"></i>
             <input 
               type="text" 
               v-model="displayName" 
-              placeholder="Your name" 
+              placeholder="您的名稱"
               required 
             />
           </div>
@@ -81,13 +81,13 @@ const handleRegister = async () => {
         </div>
         
         <div class="form-group">
-          <label class="sr-only">Password</label>
+          <label class="sr-only">密碼</label>
           <div class="input-icon-wrapper">
             <i class="ph ph-lock-key"></i>
             <input 
               type="password" 
               v-model="password" 
-              placeholder="至少 8 碼密碼" 
+              placeholder="至少 8 個字元"
               required 
               minlength="8"
             />
@@ -95,7 +95,7 @@ const handleRegister = async () => {
         </div>
 
         <div class="form-group">
-          <label class="sr-only">Confirm Password</label>
+          <label class="sr-only">確認密碼</label>
           <div class="input-icon-wrapper">
             <i class="ph ph-lock-key"></i>
             <input 
@@ -109,15 +109,15 @@ const handleRegister = async () => {
         </div>
         
         <button type="submit" class="btn btn-primary btn-block" :disabled="isLoading">
-          <span v-if="!isLoading">Create Account</span>
-          <span v-else>Processing...</span>
+          <span v-if="!isLoading">建立帳號</span>
+          <span v-else>處理中...</span>
         </button>
 
         <p v-if="combinedError" class="error-message">{{ combinedError }}</p>
       </form>
       
       <div class="footer-links">
-        <span class="link">已有帳號？</span>
+        <span class="link">已經有帳號？</span>
         <RouterLink to="/login" class="link highlight">返回登入</RouterLink>
       </div>
     </div>

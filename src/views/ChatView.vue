@@ -25,6 +25,12 @@ const CHAT_DRAFT_KEY = 'pending_chat_draft'
 const showEmptyState = computed(() => {
   return !currentMessages.value.length && !isTyping.value && !hasPendingAssistant.value
 })
+const localizedConversationTitle = (title) => {
+  if (title === 'New Chat') return '新對話'
+  if (title === 'New Chat (offline)') return '新對話（離線）'
+  return title
+}
+const roleLabel = (role) => ({ admin: '管理員', user: '使用者' })[role] || role
 
 const scrollToBottom = async () => {
   await nextTick()
@@ -53,7 +59,7 @@ const handleSend = async (payload) => {
       return
     }
     console.error('Failed to send message', error)
-    showInPageAlert(error?.response?.data?.detail || error.message || 'Failed to send message.')
+    showInPageAlert(error?.response?.data?.detail || '傳送訊息失敗。')
   }
 }
 
@@ -71,7 +77,7 @@ const handleStopGeneration = async () => {
     await chatStore.stopGenerating()
   } catch (error) {
     console.error('Failed to stop generation', error)
-    showInPageAlert(error?.response?.data?.detail || error.message || 'Failed to stop response.')
+    showInPageAlert(error?.response?.data?.detail || '停止回覆失敗。')
   }
 }
 
@@ -80,7 +86,7 @@ const handleNewChat = async () => {
     await chatStore.createNewChat()
   } catch (error) {
     console.error('Failed to create chat', error)
-    showInPageAlert(error?.response?.data?.detail || error.message || 'Failed to create chat.')
+    showInPageAlert(error?.response?.data?.detail || '建立對話失敗。')
   }
 }
 
@@ -97,13 +103,13 @@ const handleSelectConversation = async (conversationId) => {
     await chatStore.selectConversation(conversationId)
   } catch (error) {
     console.error('Failed to load conversation', error)
-    showInPageAlert(error?.response?.data?.detail || error.message || 'Failed to open conversation.')
+    showInPageAlert(error?.response?.data?.detail || '開啟對話失敗。')
   }
 }
 
 const testAlert = () => {
   console.log('TEST BUTTON CLICKED!')
-  alert('This is a test alert!')
+  alert('這是一則測試通知！')
   console.log('Alert should have appeared')
 }
 
@@ -170,13 +176,13 @@ const handleModalOverlayClick = (event) => {
 
 const handleDeleteChat = (id) => {
   console.log('Parent received delete for:', id)
-  showInPageConfirm('Are you sure you want to delete this chat?', async (confirmed) => {
+  showInPageConfirm('確定要刪除此對話嗎？', async (confirmed) => {
     if (!confirmed) return
     try {
       await chatStore.deleteConversation(id)
     } catch (error) {
       console.error('Failed to delete chat', error)
-      showInPageAlert(error?.response?.data?.detail || error.message || 'Failed to delete chat.')
+      showInPageAlert(error?.response?.data?.detail || '刪除對話失敗。')
     }
   })
 }
@@ -184,13 +190,16 @@ const handleDeleteChat = (id) => {
 const handleRenameChat = (id) => {
   console.log('Parent received rename for:', id)
   const currentTitle = conversations.value.find(c => c.id === id)?.title
-  showInPagePrompt('Rename Chat:', currentTitle, async (newTitle) => {
+  showInPagePrompt('重新命名對話：', localizedConversationTitle(currentTitle), async (newTitle) => {
     if (newTitle && newTitle.trim()) {
       try {
-        await chatStore.renameConversation(id, newTitle.trim())
+        const normalizedTitle = currentTitle === 'New Chat' && newTitle.trim() === '新對話'
+          ? currentTitle
+          : newTitle.trim()
+        await chatStore.renameConversation(id, normalizedTitle)
       } catch (error) {
         console.error('Failed to rename chat', error)
-        showInPageAlert(error?.response?.data?.detail || error.message || 'Failed to rename chat.')
+        showInPageAlert(error?.response?.data?.detail || '重新命名對話失敗。')
       }
     }
   })
@@ -204,7 +213,7 @@ onMounted(async () => {
       return
     }
     console.error('Failed to initialize chat state', error)
-    showInPageAlert(error?.response?.data?.detail || error.message || 'Failed to load conversations.')
+    showInPageAlert(error?.response?.data?.detail || '載入對話失敗。')
   }
   scrollToBottom()
 
@@ -241,10 +250,10 @@ const handleReconnect = async () => {
           <span v-if="!isSidebarCollapsed">{{ config.branding.title }}</span>
         </div>
         <div style="display:flex; gap:8px; align-items:center">
-          <button class="icon-btn new-chat-btn" @click="handleNewChat" title="New Chat">
+          <button class="icon-btn new-chat-btn" @click="handleNewChat" title="新增對話" aria-label="新增對話">
             <i class="ph ph-plus"></i>
           </button>
-          <button class="icon-btn collapse-btn" @click="isSidebarCollapsed = !isSidebarCollapsed" :title="isSidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'">
+          <button class="icon-btn collapse-btn" @click="isSidebarCollapsed = !isSidebarCollapsed" :title="isSidebarCollapsed ? '展開側邊欄' : '收合側邊欄'" :aria-label="isSidebarCollapsed ? '展開側邊欄' : '收合側邊欄'">
             <i :class="isSidebarCollapsed ? 'ph ph-caret-right' : 'ph ph-caret-left'"></i>
           </button>
         </div>
@@ -253,7 +262,7 @@ const handleReconnect = async () => {
         <SidebarItem 
           v-for="item in conversations" 
           :key="item.id" 
-          :title="item.title" 
+          :title="localizedConversationTitle(item.title)"
           :active="item.active"
           :disabled="item.offline"
           :collapsed="isSidebarCollapsed"
@@ -269,16 +278,16 @@ const handleReconnect = async () => {
         </div>
         <div class="user-info" v-if="!isSidebarCollapsed">
           <span class="name">{{ user.displayName || user.email }}</span>
-          <span class="email">{{ user.email }} · {{ user.role }}</span>
+          <span class="email">{{ user.email }} · {{ roleLabel(user.role) }}</span>
         </div>
         <div class="user-actions">
-          <RouterLink class="icon-btn settings-btn" to="/settings" title="Settings">
+          <RouterLink class="icon-btn settings-btn" to="/settings" title="設定">
             <i class="ph ph-gear-six"></i>
-            <span v-if="!isSidebarCollapsed">Settings</span>
+            <span v-if="!isSidebarCollapsed">設定</span>
           </RouterLink>
-          <button class="icon-btn logout-btn" @click="handleLogout" title="Sign Out">
+          <button class="icon-btn logout-btn" @click="handleLogout" title="登出">
             <i class="ph ph-sign-out"></i>
-            <span v-if="!isSidebarCollapsed">Logout</span>
+            <span v-if="!isSidebarCollapsed">登出</span>
           </button>
         </div>
       </div>
@@ -322,8 +331,8 @@ const handleReconnect = async () => {
           @cancel-upload="handleCancelUpload"
           @stop="handleStopGeneration"
         />
-        <p class="disclaimer">AI can make mistakes. Please verify important information.</p>
-        <p class="version-tag">Version {{ config.app.version }}</p>
+        <p class="disclaimer">AI 可能會出錯，請查證重要資訊。</p>
+        <p class="version-tag">版本 {{ config.app.version }}</p>
       </div>
     </main>
 
@@ -333,7 +342,7 @@ const handleReconnect = async () => {
          @click="handleModalOverlayClick">
       <div class="modal-dialog" @click.stop>
         <div class="modal-header">
-          <h3>{{ modalType === 'confirm' ? 'Confirm' : modalType === 'prompt' ? 'Input Required' : 'Alert' }}</h3>
+          <h3>{{ modalType === 'confirm' ? '確認' : modalType === 'prompt' ? '請輸入內容' : '通知' }}</h3>
         </div>
         <div class="modal-body">
           <p>{{ modalMessage }}</p>
@@ -343,10 +352,10 @@ const handleReconnect = async () => {
         </div>
         <div class="modal-footer">
           <button v-if="modalType !== 'alert'" @click="handleModalCancel" class="btn btn-ghost">
-            Cancel
+            取消
           </button>
           <button @click="handleModalOk" class="btn btn-primary">
-            {{ modalType === 'alert' ? 'OK' : 'Confirm' }}
+            {{ modalType === 'alert' ? '確定' : '確認' }}
           </button>
         </div>
       </div>

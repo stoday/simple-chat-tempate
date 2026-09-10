@@ -6,7 +6,7 @@ const DEFAULT_CONFIG = {
     title: 'HeranChat',
     brand_icon: 'ph-chat-teardrop-text',
     empty_state_icon: 'ph-sparkle',
-    login_subtitle: 'Your premium AI assistant',
+    login_subtitle: '您的專屬 AI 助理',
   },
   app: {
     version: '1.6',

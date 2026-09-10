@@ -17,6 +17,7 @@ const roleOptions = computed(() => {
   const roles = config.value?.roles?.allowed
   return Array.isArray(roles) && roles.length ? roles : ['admin', 'user']
 })
+const roleLabel = (role) => ({ admin: '管理員', user: '使用者' })[role] || role
 
 const accountForm = reactive({
   email: '',
@@ -50,7 +51,7 @@ const submitAccount = async () => {
     payload.password = accountForm.password
   }
   if (Object.keys(payload).length === 0) {
-    accountStatus.value = { type: 'info', text: 'No changes to save.' }
+    accountStatus.value = { type: 'info', text: '沒有需要儲存的變更。' }
     return
   }
   accountSaving.value = true
@@ -58,12 +59,12 @@ const submitAccount = async () => {
   try {
     const { data } = await apiClient.patch(`/users/${authStore.user.id}`, payload)
     authStore.syncUserFromApi(data)
-    accountStatus.value = { type: 'success', text: 'Account updated successfully.' }
+    accountStatus.value = { type: 'success', text: '帳號已更新。' }
     accountForm.password = ''
   } catch (err) {
     accountStatus.value = {
       type: 'error',
-      text: err?.response?.data?.detail || err.message || 'Failed to update account.',
+      text: err?.response?.data?.detail || '更新帳號失敗。',
     }
   } finally {
     accountSaving.value = false
@@ -118,7 +119,7 @@ const loadUsers = async () => {
     const { data } = await apiClient.get('/users')
     users.value = data
   } catch (err) {
-    adminNotice.value = { type: 'error', text: err?.response?.data?.detail || 'Failed to load users.' }
+    adminNotice.value = { type: 'error', text: err?.response?.data?.detail || '載入使用者失敗。' }
   } finally {
     usersLoading.value = false
   }
@@ -132,7 +133,7 @@ const loadRagFiles = async () => {
     const { data } = await apiClient.get('/admin/rag-files')
     ragFiles.value = Array.isArray(data) ? data : []
   } catch (err) {
-    ragNotice.value = { type: 'error', text: err?.response?.data?.detail || 'Failed to load RAG files.' }
+    ragNotice.value = { type: 'error', text: err?.response?.data?.detail || '載入 RAG 檔案失敗。' }
   } finally {
     ragLoading.value = false
   }
@@ -142,7 +143,7 @@ const formatIndexTime = (value) => {
   if (!value) return ''
   const date = new Date(value)
   if (Number.isNaN(date.getTime())) return value
-  return new Intl.DateTimeFormat('en-GB', {
+  return new Intl.DateTimeFormat('zh-TW', {
     timeZone: 'Asia/Taipei',
     year: 'numeric',
     month: '2-digit',
@@ -165,12 +166,12 @@ const getIndexStatus = (file) => file?.index_status || (getIndexedAt(file?.id) ?
 
 const indexStatusLabel = (file) => {
   const labels = {
-    pending: 'Pending',
-    indexed: 'Indexed',
-    rebuild_required: 'Rebuild required',
-    failed: 'Failed',
+    pending: '等待建立',
+    indexed: '已建立',
+    rebuild_required: '需要重建',
+    failed: '失敗',
   }
-  return labels[getIndexStatus(file)] || 'Pending'
+  return labels[getIndexStatus(file)] || '等待建立'
 }
 
 const loadRagIndexStatus = async () => {
@@ -203,9 +204,9 @@ const buildRagIndex = async () => {
       rebuild: false,
     }
     const { data } = await apiClient.post('/admin/rag-files/index', payload)
-    ragNotice.value = { type: 'success', text: data?.detail || 'Indexing request accepted.' }
+    ragNotice.value = { type: 'success', text: data?.detail || '已接受建立索引的要求。' }
   } catch (err) {
-    ragNotice.value = { type: 'error', text: err?.response?.data?.detail || 'Failed to build index.' }
+    ragNotice.value = { type: 'error', text: err?.response?.data?.detail || '建立索引失敗。' }
   } finally {
     ragIndexing.value = false
     await loadRagIndexStatus()
@@ -223,7 +224,7 @@ const loadMssqlConfig = async () => {
     mssqlForm.password = data?.password || ''
     mssqlForm.useTrusted = !!data?.use_trusted
   } catch (err) {
-    mssqlNotice.value = { type: 'error', text: err?.response?.data?.detail || 'Failed to load MSSQL config.' }
+    mssqlNotice.value = { type: 'error', text: err?.response?.data?.detail || '載入 MSSQL 設定失敗。' }
   }
 }
 
@@ -239,7 +240,7 @@ const loadLlmConfig = async () => {
     llmForm.max_output_tokens = data?.max_output_tokens ?? 8192
     llmForm.system_prompt = data?.system_prompt || ''
   } catch (err) {
-    llmNotice.value = { type: 'error', text: err?.response?.data?.detail || 'Failed to load LLM config.' }
+    llmNotice.value = { type: 'error', text: err?.response?.data?.detail || '載入 LLM 設定失敗。' }
   }
 }
 
@@ -293,7 +294,7 @@ const saveUser = async () => {
   if (editForm.role !== original.role) payload.role = editForm.role
   if (editForm.password) payload.password = editForm.password
   if (Object.keys(payload).length === 0) {
-    adminNotice.value = { type: 'info', text: 'No changes for this user.' }
+    adminNotice.value = { type: 'info', text: '此使用者沒有需要儲存的變更。' }
     cancelEditUser()
     return
   }
@@ -306,22 +307,22 @@ const saveUser = async () => {
       accountForm.email = authStore.user.email
       accountForm.displayName = authStore.user.displayName || ''
     }
-    adminNotice.value = { type: 'success', text: 'User updated.' }
+    adminNotice.value = { type: 'success', text: '使用者已更新。' }
   } catch (err) {
-    adminNotice.value = { type: 'error', text: err?.response?.data?.detail || 'Failed to update user.' }
+    adminNotice.value = { type: 'error', text: err?.response?.data?.detail || '更新使用者失敗。' }
   } finally {
     cancelEditUser()
   }
 }
 
 const deleteUser = async (user) => {
-  if (!window.confirm(`Delete ${user.email}?`)) return
+  if (!window.confirm(`確定要刪除 ${user.email} 嗎？`)) return
   try {
     await apiClient.delete(`/users/${user.id}`)
     users.value = users.value.filter((u) => u.id !== user.id)
-    adminNotice.value = { type: 'success', text: 'User deleted.' }
+    adminNotice.value = { type: 'success', text: '使用者已刪除。' }
   } catch (err) {
-    adminNotice.value = { type: 'error', text: err?.response?.data?.detail || 'Failed to delete user.' }
+    adminNotice.value = { type: 'error', text: err?.response?.data?.detail || '刪除使用者失敗。' }
   }
 }
 
@@ -348,9 +349,9 @@ const uploadRagFiles = async (files) => {
       headers: { 'Content-Type': 'multipart/form-data' }
     })
     await loadRagFiles()
-    ragNotice.value = { type: 'success', text: 'Files uploaded.' }
+    ragNotice.value = { type: 'success', text: '檔案已上傳。' }
   } catch (err) {
-    ragNotice.value = { type: 'error', text: err?.response?.data?.detail || 'Failed to upload files.' }
+    ragNotice.value = { type: 'error', text: err?.response?.data?.detail || '上傳檔案失敗。' }
   } finally {
     ragUploading.value = false
   }
@@ -379,14 +380,14 @@ const handleRagDragLeave = () => {
 }
 
 const deleteRagFile = async (file) => {
-  if (!window.confirm(`Delete ${file.file_name}?`)) return
+  if (!window.confirm(`確定要刪除 ${file.file_name} 嗎？`)) return
   ragNotice.value = null
   try {
     await apiClient.delete(`/admin/rag-files/${file.id}`)
     ragFiles.value = ragFiles.value.filter((item) => item.id !== file.id)
-    ragNotice.value = { type: 'success', text: 'File deleted.' }
+    ragNotice.value = { type: 'success', text: '檔案已刪除。' }
   } catch (err) {
-    ragNotice.value = { type: 'error', text: err?.response?.data?.detail || 'Failed to delete file.' }
+    ragNotice.value = { type: 'error', text: err?.response?.data?.detail || '刪除檔案失敗。' }
   }
 }
 
@@ -405,7 +406,7 @@ const downloadRagFile = async (file) => {
     link.remove()
     window.URL.revokeObjectURL(url)
   } catch (err) {
-    ragNotice.value = { type: 'error', text: err?.response?.data?.detail || 'Failed to download file.' }
+    ragNotice.value = { type: 'error', text: err?.response?.data?.detail || '下載檔案失敗。' }
   }
 }
 
@@ -426,9 +427,9 @@ const saveMssqlConfig = async () => {
     mssqlForm.username = data?.username || ''
     mssqlForm.password = data?.password || ''
     mssqlForm.useTrusted = !!data?.use_trusted
-    mssqlNotice.value = { type: 'success', text: 'MSSQL config saved.' }
+    mssqlNotice.value = { type: 'success', text: 'MSSQL 設定已儲存。' }
   } catch (err) {
-    mssqlNotice.value = { type: 'error', text: err?.response?.data?.detail || 'Failed to save MSSQL config.' }
+    mssqlNotice.value = { type: 'error', text: err?.response?.data?.detail || '儲存 MSSQL 設定失敗。' }
   } finally {
     mssqlSaving.value = false
   }
@@ -447,12 +448,12 @@ const testMssqlConfig = async () => {
     }
     const { data } = await apiClient.post('/admin/mssql-config/test', payload)
     if (data?.ok) {
-      mssqlNotice.value = { type: 'success', text: data.detail || 'Connection successful.' }
+      mssqlNotice.value = { type: 'success', text: data.detail || '連線成功。' }
     } else {
-      mssqlNotice.value = { type: 'error', text: data?.detail || 'Connection failed.' }
+      mssqlNotice.value = { type: 'error', text: data?.detail || '連線失敗。' }
     }
   } catch (err) {
-    mssqlNotice.value = { type: 'error', text: err?.response?.data?.detail || 'Connection failed.' }
+    mssqlNotice.value = { type: 'error', text: err?.response?.data?.detail || '連線失敗。' }
   } finally {
     mssqlTesting.value = false
   }
@@ -477,9 +478,9 @@ const saveLlmConfig = async () => {
     llmForm.max_input_tokens = data?.max_input_tokens ?? 1048576
     llmForm.max_output_tokens = data?.max_output_tokens ?? 8192
     llmForm.system_prompt = data?.system_prompt || ''
-    llmNotice.value = { type: 'success', text: 'LLM config saved.' }
+    llmNotice.value = { type: 'success', text: 'LLM 設定已儲存。' }
   } catch (err) {
-    llmNotice.value = { type: 'error', text: err?.response?.data?.detail || 'Failed to save LLM config.' }
+    llmNotice.value = { type: 'error', text: err?.response?.data?.detail || '儲存 LLM 設定失敗。' }
   } finally {
     llmSaving.value = false
   }
@@ -492,9 +493,9 @@ const testLlmModel = async () => {
     const { data } = await apiClient.post('/admin/llm-config/test', {
       model_name: llmForm.model_name,
     })
-    llmTestNotice.llm = { type: data?.ok ? 'success' : 'error', text: data?.detail || 'LLM model test failed.' }
+    llmTestNotice.llm = { type: data?.ok ? 'success' : 'error', text: data?.detail || 'LLM 模型測試失敗。' }
   } catch (err) {
-    llmTestNotice.llm = { type: 'error', text: err?.response?.data?.detail || 'LLM model test failed.' }
+    llmTestNotice.llm = { type: 'error', text: err?.response?.data?.detail || 'LLM 模型測試失敗。' }
   } finally {
     llmTestState.llm = 'idle'
   }
@@ -507,9 +508,9 @@ const testEmbeddingModel = async () => {
     const { data } = await apiClient.post('/admin/embedding-config/test', {
       embedding_model: llmForm.embedding_model,
     })
-    llmTestNotice.embedding = { type: data?.ok ? 'success' : 'error', text: data?.detail || 'Embedding model test failed.' }
+    llmTestNotice.embedding = { type: data?.ok ? 'success' : 'error', text: data?.detail || 'Embedding 模型測試失敗。' }
   } catch (err) {
-    llmTestNotice.embedding = { type: 'error', text: err?.response?.data?.detail || 'Embedding model test failed.' }
+    llmTestNotice.embedding = { type: 'error', text: err?.response?.data?.detail || 'Embedding 模型測試失敗。' }
   } finally {
     llmTestState.embedding = 'idle'
   }
@@ -521,18 +522,18 @@ const testEmbeddingModel = async () => {
     <header class="settings-header">
       <button class="btn btn-ghost" @click="router.push('/')">
         <i class="ph ph-arrow-left"></i>
-        Back to Chats
+        返回對話
       </button>
       <div>
-        <h1>Settings</h1>
-        <p>Manage your account preferences and workspace users.</p>
-        <span class="app-version">Frontend version {{ config?.app?.version || 'dev' }}</span>
+        <h1>設定</h1>
+        <p>管理帳號偏好與工作空間使用者。</p>
+        <span class="app-version">前端版本 {{ config?.app?.version || 'dev' }}</span>
       </div>
     </header>
 
     <section class="card">
-      <h2>My Account</h2>
-      <p>Edit your account details here.</p>
+      <h2>我的帳號</h2>
+      <p>在此編輯您的帳號資料。</p>
 
       <form class="form-grid" @submit.prevent="submitAccount">
         <label>
@@ -540,17 +541,17 @@ const testEmbeddingModel = async () => {
           <input type="email" v-model="accountForm.email" required />
         </label>
         <label v-if="canEditDisplayName">
-          Display Name
+          顯示名稱
           <input type="text" v-model="accountForm.displayName" />
         </label>
         <label>
-          New Password
-          <input type="password" v-model="accountForm.password" placeholder="Leave blank to keep current password" />
+          新密碼
+          <input type="password" v-model="accountForm.password" placeholder="留白以保留目前密碼" />
         </label>
         <div class="actions">
           <button class="btn btn-primary" type="submit" :disabled="accountSaving">
             <i class="ph ph-floppy-disk"></i>
-            Save Changes
+            儲存變更
           </button>
         </div>
       </form>
@@ -563,12 +564,12 @@ const testEmbeddingModel = async () => {
     <section v-if="isAdmin" class="card">
       <div class="section-header">
         <div>
-          <h2>User Management</h2>
-          <p>Admins can update roles or remove users from the workspace.</p>
+          <h2>使用者管理</h2>
+          <p>管理員可以更新角色，或從工作空間移除使用者。</p>
         </div>
         <button class="btn btn-secondary" @click="loadUsers" :disabled="usersLoading">
           <i class="ph ph-arrows-clockwise"></i>
-          Refresh
+          重新整理
         </button>
       </div>
 
@@ -577,16 +578,16 @@ const testEmbeddingModel = async () => {
       </p>
 
       <div v-if="usersLoading" class="loading-state">
-        Loading users...
+        正在載入使用者...
       </div>
 
       <table v-else class="users-table">
         <thead>
           <tr>
             <th>Email</th>
-            <th>Name</th>
-            <th>Role</th>
-            <th>Actions</th>
+            <th>名稱</th>
+            <th>角色</th>
+            <th>操作</th>
           </tr>
         </thead>
         <tbody>
@@ -604,36 +605,36 @@ const testEmbeddingModel = async () => {
                 <input type="text" v-model="editForm.displayName" />
               </div>
               <div v-else>
-                {{ user.display_name || user.displayName || 'Unnamed' }}
+                {{ user.display_name || user.displayName || '未命名' }}
               </div>
             </td>
             <td>
               <div v-if="editingUserId === user.id">
                 <select v-model="editForm.role">
                   <option v-for="role in roleOptions" :key="role" :value="role">
-                    {{ role }}
+                    {{ roleLabel(role) }}
                   </option>
                 </select>
               </div>
               <div v-else>
-                <span class="role-chip" :class="user.role">{{ user.role }}</span>
+                <span class="role-chip" :class="user.role">{{ roleLabel(user.role) }}</span>
               </div>
             </td>
             <td class="row-actions">
               <div v-if="editingUserId === user.id" class="edit-actions">
-                <input type="password" v-model="editForm.password" placeholder="Leave blank to keep current password" />
+                <input type="password" v-model="editForm.password" placeholder="留白以保留目前密碼" />
                 <button class="btn btn-primary" type="button" @click="saveUser">
-                  Save
+                  儲存
                 </button>
                 <button class="btn btn-ghost" type="button" @click="cancelEditUser">
-                  Cancel
+                  取消
                 </button>
               </div>
               <div v-else>
-                <button class="icon-btn" type="button" @click="startEditUser(user)">
+                <button class="icon-btn" type="button" @click="startEditUser(user)" title="編輯使用者" aria-label="編輯使用者">
                   <i class="ph ph-pencil-simple"></i>
                 </button>
-                <button class="icon-btn danger" type="button" @click="deleteUser(user)" :disabled="authStore.user?.id === user.id">
+                <button class="icon-btn danger" type="button" @click="deleteUser(user)" :disabled="authStore.user?.id === user.id" title="刪除使用者" aria-label="刪除使用者">
                   <i class="ph ph-trash"></i>
                 </button>
               </div>
@@ -646,8 +647,8 @@ const testEmbeddingModel = async () => {
     <section v-if="isAdmin" class="card">
       <div class="section-header">
         <div>
-          <h2>RAG File Library</h2>
-          <p>Upload knowledge files for retrieval and manage existing assets.</p>
+          <h2>RAG 檔案庫</h2>
+          <p>上傳供檢索使用的知識檔案，並管理現有資源。</p>
         </div>
         <div class="section-actions">
           <button
@@ -656,11 +657,11 @@ const testEmbeddingModel = async () => {
             :disabled="ragLoading || ragUploading || ragIndexing || !ragFiles.length"
           >
             <i class="ph ph-graph"></i>
-            {{ ragIndexing ? 'Indexing...' : 'Build Vector Index' }}
+            {{ ragIndexing ? '正在建立索引...' : '建立向量索引' }}
           </button>
           <button class="btn btn-secondary" @click="loadRagFiles" :disabled="ragLoading">
             <i class="ph ph-arrows-clockwise"></i>
-            Refresh
+            重新整理
           </button>
         </div>
       </div>
@@ -669,8 +670,8 @@ const testEmbeddingModel = async () => {
         {{ ragNotice.text }}
       </p>
       <p class="status info">
-        Index status: {{ ragIndexStatus.indexing ? 'Indexing' : 'Idle' }}
-        <span v-if="ragIndexStatus.started_at">・Started at {{ formatIndexTime(ragIndexStatus.started_at) }}</span>
+        索引狀態：{{ ragIndexStatus.indexing ? '正在建立' : '閒置' }}
+        <span v-if="ragIndexStatus.started_at">・開始時間 {{ formatIndexTime(ragIndexStatus.started_at) }}</span>
       </p>
 
       <div
@@ -690,24 +691,24 @@ const testEmbeddingModel = async () => {
             :disabled="ragUploading"
           />
           <i class="ph ph-upload-simple"></i>
-          {{ ragUploading ? 'Uploading...' : 'Add Files' }}
+          {{ ragUploading ? '上傳中...' : '新增檔案' }}
         </label>
-        <span class="hint">Drag & drop files here or click Add Files.</span>
-        <span class="hint">Accepted: pdf, doc, docx, md, csv, txt, xls, xlsx, ppt, pptx.</span>
+        <span class="hint">將檔案拖放到這裡，或點選「新增檔案」。</span>
+        <span class="hint">支援格式：PDF、DOC、DOCX、MD、CSV、TXT、XLS、XLSX、PPT、PPTX。</span>
       </div>
 
       <div v-if="ragLoading" class="loading-state">
-        Loading files...
+        正在載入檔案...
       </div>
 
       <table v-else class="users-table">
         <thead>
           <tr>
-            <th>File</th>
-            <th>Size</th>
-            <th>Uploaded</th>
-            <th>Index</th>
-            <th>Actions</th>
+            <th>檔案</th>
+            <th>大小</th>
+            <th>上傳時間</th>
+            <th>索引</th>
+            <th>操作</th>
           </tr>
         </thead>
         <tbody>
@@ -723,16 +724,16 @@ const testEmbeddingModel = async () => {
             <td>
               <button class="btn btn-ghost" type="button" @click="downloadRagFile(file)">
                 <i class="ph ph-download-simple"></i>
-                Download
+                下載
               </button>
               <button class="btn btn-ghost danger" type="button" @click="deleteRagFile(file)">
                 <i class="ph ph-trash"></i>
-                Remove
+                移除
               </button>
             </td>
           </tr>
           <tr v-if="!ragFiles.length">
-            <td colspan="5">No files uploaded yet.</td>
+            <td colspan="5">尚未上傳任何檔案。</td>
           </tr>
         </tbody>
       </table>
@@ -741,8 +742,8 @@ const testEmbeddingModel = async () => {
     <section v-if="isAdmin" class="card">
       <div class="section-header">
         <div>
-          <h2>MSSQL Connection</h2>
-          <p>Configure the database connection used by query tools.</p>
+          <h2>MSSQL 連線</h2>
+          <p>設定查詢工具使用的資料庫連線。</p>
         </div>
       </div>
 
@@ -752,33 +753,33 @@ const testEmbeddingModel = async () => {
 
       <form class="form-grid" @submit.prevent="saveMssqlConfig">
         <label>
-          Server (host:port)
+          伺服器 (host:port)
           <input type="text" v-model="mssqlForm.server" placeholder="localhost,1433" />
         </label>
         <label>
-          Database
+          資料庫
           <input type="text" v-model="mssqlForm.database" placeholder="master" />
         </label>
         <label>
-          Username
+          使用者名稱
           <input type="text" v-model="mssqlForm.username" />
         </label>
         <label>
-          Password
+          密碼
           <input type="password" v-model="mssqlForm.password" />
         </label>
         <label class="checkbox-row">
           <input type="checkbox" v-model="mssqlForm.useTrusted" />
-          Use Windows Trusted Authentication
+          使用 Windows 整合驗證
         </label>
         <div class="actions">
           <button class="btn btn-primary" type="submit" :disabled="mssqlSaving">
             <i class="ph ph-floppy-disk"></i>
-            Save Connection
+            儲存連線
           </button>
           <button class="btn btn-ghost" type="button" :disabled="mssqlTesting" @click="testMssqlConfig">
             <i class="ph ph-plug"></i>
-            {{ mssqlTesting ? 'Testing...' : 'Test Connection' }}
+            {{ mssqlTesting ? '測試中...' : '測試連線' }}
           </button>
         </div>
       </form>
@@ -787,8 +788,8 @@ const testEmbeddingModel = async () => {
     <section v-if="isAdmin" class="card">
       <div class="section-header">
         <div>
-          <h2>LLM Configuration</h2>
-          <p>Fine-tune the assistant's behavior and model settings.</p>
+          <h2>LLM 設定</h2>
+          <p>調整助理行為與模型設定。</p>
         </div>
       </div>
 
@@ -798,12 +799,12 @@ const testEmbeddingModel = async () => {
 
       <form class="form-grid llm-config-form" @submit.prevent="saveLlmConfig">
         <label>
-          Model Name
+          模型名稱
           <input type="text" v-model="llmForm.model_name" placeholder="ollama:http://127.0.0.1:11434@gemma4:26b" />
-          <small class="field-help">Examples: gemini:gemini-2.5-flash, openai:gpt-4o, ollama:http://127.0.0.1:11434@gemma4:26b</small>
+          <small class="field-help">範例：gemini:gemini-2.5-flash、openai:gpt-4o、ollama:http://127.0.0.1:11434@gemma4:26b</small>
           <button class="btn btn-ghost test-model-btn" type="button" :disabled="llmTestState.llm === 'testing'" @click="testLlmModel">
             <i :class="['ph', llmTestState.llm === 'testing' ? 'ph-circle-notch spinning' : 'ph-play']"></i>
-            {{ llmTestState.llm === 'testing' ? 'Testing...' : 'Test LLM Model' }}
+            {{ llmTestState.llm === 'testing' ? '測試中...' : '測試 LLM 模型' }}
           </button>
           <small v-if="llmTestNotice.llm" :class="['test-result', llmTestNotice.llm.type]">{{ llmTestNotice.llm.text }}</small>
         </label>
@@ -812,31 +813,31 @@ const testEmbeddingModel = async () => {
           <input type="range" v-model="llmForm.temperature" min="0" max="1" step="0.1" />
         </label>
         <label>
-          Max Input Tokens
+          輸入 Token 上限
           <input type="number" v-model="llmForm.max_input_tokens" />
         </label>
         <label>
-          Max Output Tokens
+          輸出 Token 上限
           <input type="number" v-model="llmForm.max_output_tokens" />
         </label>
         <label class="full-width">
-          Embedding Model
+          Embedding 模型
           <input type="text" v-model="llmForm.embedding_model" placeholder="gemini:gemini-embedding-001" />
-          <small class="field-help">Example: gemini:gemini-embedding-001 or openai:text-embedding-3-small</small>
+          <small class="field-help">範例：gemini:gemini-embedding-001 或 openai:text-embedding-3-small</small>
           <button class="btn btn-ghost test-model-btn" type="button" :disabled="llmTestState.embedding === 'testing'" @click="testEmbeddingModel">
             <i :class="['ph', llmTestState.embedding === 'testing' ? 'ph-circle-notch spinning' : 'ph-play']"></i>
-            {{ llmTestState.embedding === 'testing' ? 'Testing...' : 'Test Embedding Model' }}
+            {{ llmTestState.embedding === 'testing' ? '測試中...' : '測試 Embedding 模型' }}
           </button>
           <small v-if="llmTestNotice.embedding" :class="['test-result', llmTestNotice.embedding.type]">{{ llmTestNotice.embedding.text }}</small>
         </label>
         <label class="full-width">
           System Prompt
-          <textarea v-model="llmForm.system_prompt" rows="4" placeholder="Configure the assistant's persona..."></textarea>
+          <textarea v-model="llmForm.system_prompt" rows="4" placeholder="設定助理的人設..."></textarea>
         </label>
         <div class="actions">
           <button class="btn btn-primary" type="submit" :disabled="llmSaving">
             <i class="ph ph-floppy-disk"></i>
-            Save LLM Config
+            儲存 LLM 設定
           </button>
         </div>
       </form>

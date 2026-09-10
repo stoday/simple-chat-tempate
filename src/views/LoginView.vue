@@ -57,7 +57,7 @@ const handleLogin = async () => {
         </div>
         
         <div class="form-group">
-          <label class="sr-only" for="login-password">Password</label>
+          <label class="sr-only" for="login-password">密碼</label>
           <div class="input-icon-wrapper">
             <i class="ph ph-lock-key"></i>
             <input 
@@ -65,7 +65,7 @@ const handleLogin = async () => {
               name="password"
               type="password" 
               v-model="password" 
-              placeholder="Enter your password" 
+              placeholder="請輸入密碼"
               autocomplete="current-password"
               required 
             />
@@ -73,20 +73,20 @@ const handleLogin = async () => {
         </div>
         
         <button type="submit" class="btn btn-primary btn-block" :disabled="isLoading">
-          <span v-if="!isLoading">Sign In</span>
-          <span v-else>Loading...</span>
+          <span v-if="!isLoading">登入</span>
+          <span v-else>登入中...</span>
         </button>
 
         <p v-if="error" class="error-message">{{ error }}</p>
       </form>
       
       <div class="footer-links">
-        <a href="#" class="link">Forgot password?</a>
+        <a href="#" class="link">忘記密碼？</a>
         <span class="divider">•</span>
-        <RouterLink to="/register" class="link">Create account</RouterLink>
+        <RouterLink to="/register" class="link">建立帳號</RouterLink>
       </div>
     </div>
-    <div class="login-version">Version {{ config.app.version }}</div>
+    <div class="login-version">版本 {{ config.app.version }}</div>
   </div>
 </template>
 

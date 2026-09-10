@@ -38,7 +38,7 @@ const md = new MarkdownIt({
               <summary class="code-block-summary">
                 <div class="summary-content">
                   <i class="ph ph-terminal-window"></i>
-                  <span class="lang-label">${label} SOURCE</span>
+                  <span class="lang-label">${label} 原始碼</span>
                 </div>
                 <i class="ph ph-caret-down chevron"></i>
               </summary>
@@ -142,20 +142,40 @@ const workflowStageLabels = {
 
 const workflowStatusLabels = {
   started: '進行中',
+  running: '進行中',
+  pending: '等待中',
   completed: '已完成',
+  success: '成功',
   passed: '通過',
   failed: '失敗',
+  error: '錯誤',
   retrying: '重試中',
   skipped: '略過'
 }
 
+const executionEventTypeLabels = {
+  thinking: '思考階段',
+  tool_call: '呼叫工具',
+  tool_result: '工具結果',
+  workflow_stage: 'SQL 工作流程'
+}
+
 const formatWorkflowStage = (event) => {
   const payload = event?.payload || {}
-  const stage = workflowStageLabels[payload.stage] || payload.stage || 'SQL workflow'
+  const stage = workflowStageLabels[payload.stage] || payload.stage || 'SQL 工作流程'
   const status = workflowStatusLabels[payload.status] || payload.status || ''
   const attempt = payload.attempt ? `（第 ${payload.attempt} 次）` : ''
   return [stage, status].filter(Boolean).join(' · ') + attempt
 }
+
+const formatExecutionTitle = (event) => {
+  if (event.type === 'workflow_stage') return formatWorkflowStage(event)
+  const label = executionEventTypeLabels[event.type] || event.type
+  const name = event.payload?.name
+  return name ? `${label} · ${name}` : label
+}
+
+const formatExecutionStatus = (status) => workflowStatusLabels[status] || status
 
 const normalizeUploadUrl = (rawPath) => {
   if (!rawPath) return null
@@ -301,7 +321,7 @@ watch(renderedContent, async () => {
             <span class="file-size">{{ (file.size / 1024).toFixed(1) }} KB</span>
           </div>
           <a v-if="file.url" :href="file.url" :download="file.name" 
-             class="download-btn" title="Download">
+             class="download-btn" title="下載">
             <i class="ph ph-download-simple"></i>
           </a>
         </div>
@@ -329,8 +349,8 @@ watch(renderedContent, async () => {
             :class="`execution-${event.type}`"
           >
             <div class="execution-event-title">
-              <span>{{ event.type === 'thinking' ? '思考階段' : (event.type === 'workflow_stage' ? formatWorkflowStage(event) : (event.payload?.name || event.type)) }}</span>
-              <span v-if="event.payload?.status" class="execution-event-status">{{ event.payload.status }}</span>
+              <span>{{ formatExecutionTitle(event) }}</span>
+              <span v-if="event.payload?.status" class="execution-event-status">{{ formatExecutionStatus(event.payload.status) }}</span>
               <span v-if="event.payload?.call_id" class="execution-call-id">{{ event.payload.call_id }}</span>
             </div>
             <pre v-if="event.type === 'thinking'">{{ event.payload?.text }}</pre>
@@ -353,7 +373,7 @@ watch(renderedContent, async () => {
         <div v-for="url in imageUrls" :key="url" class="inline-image-card">
           <img
             :src="url"
-            :alt="`uploaded image ${url}`"
+            :alt="`上傳圖片 ${url}`"
             class="inline-image"
             loading="lazy"
           />
@@ -363,10 +383,10 @@ watch(renderedContent, async () => {
             target="_blank"
             rel="noopener noreferrer"
             class="inline-image-download"
-            title="Download image"
+            title="下載圖片"
           >
             <i class="ph ph-download-simple"></i>
-            Download
+            下載
           </a>
         </div>
       </div>

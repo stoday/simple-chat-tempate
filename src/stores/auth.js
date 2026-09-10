@@ -63,7 +63,7 @@ export const useAuthStore = defineStore('auth', () => {
       return await requestFn(controller.signal)
     } catch (err) {
       if (err?.code === 'ERR_CANCELED') {
-        const timeoutError = new Error('Request timed out. Please try again.')
+        const timeoutError = new Error('要求逾時，請再試一次。')
         timeoutError.code = 'REQUEST_TIMEOUT'
         throw timeoutError
       }
@@ -86,7 +86,7 @@ export const useAuthStore = defineStore('auth', () => {
       await runWithTimeout((signal) => performLoginRequest(email, password, signal))
       router.push('/')
     } catch (err) {
-      error.value = err?.response?.data?.detail || err.message || 'Login failed'
+      error.value = err?.response?.data?.detail || (err?.code === 'REQUEST_TIMEOUT' ? err.message : '登入失敗。')
       throw err
     } finally {
       isLoading.value = false
@@ -105,7 +105,7 @@ export const useAuthStore = defineStore('auth', () => {
       await runWithTimeout((signal) => performLoginRequest(email, password, signal))
       router.push('/')
     } catch (err) {
-      error.value = err?.response?.data?.detail || err.message || 'Registration failed'
+      error.value = err?.response?.data?.detail || (err?.code === 'REQUEST_TIMEOUT' ? err.message : '註冊失敗。')
       throw err
     } finally {
       isLoading.value = false
