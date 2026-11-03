@@ -669,7 +669,7 @@ mkdir -p "$HOME/heranchat-legacy-evidence"
 
 不要把 `.env`、`docker compose config` 完整輸出、DB 密碼或 tunnel token 寫入 manifest。接著封存已成功運作的 app/Ollama images、`simplechat_data`、`ollama` volume、安裝 RPM、driver installer 與 SHA-256。第 7 節的 volume backup 也要實際做一次 restore test。
 
-目前 repo 的 `python:3.11-slim`、`node:20-alpine`、`nginx:1.27-alpine`、`ollama/ollama:latest` 都會漂移；`akasha-terminal[light]>=1.7`、`httpx`、`pyodbc` 也未完全 pin。最可靠路徑是在受支援的現代 Linux builder 建好 app images，再以 digest、`docker save` tar 與 checksum 搬到 CentOS 7；不要把 CentOS 7 同時當 Internet-dependent builder。
+目前 repo 的 `python:3.11-slim`、`node:20-alpine`、`nginx:1.27-alpine`、`ollama/ollama:latest` 都會漂移。Akasha 已固定為 `akasha-terminal[light]==1.8.4`，Uvicorn 固定為 `0.31.1`；`httpx>=0.28.1,<1.0`、`pyodbc` 與其他間接依賴仍未完全 pin。最可靠路徑是在受支援的現代 Linux builder 建好 app images，再以 digest、`docker save` tar 與 checksum 搬到 CentOS 7；不要把 CentOS 7 同時當 Internet-dependent builder。
 
 ### 12.3 建立可稽核的 CentOS Vault repo
 

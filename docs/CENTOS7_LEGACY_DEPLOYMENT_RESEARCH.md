@@ -295,7 +295,7 @@ Docker 曾為 `clone3` 等 syscall 加入 seccomp fallback，降低一類新 gli
 
 - [`Dockerfile`](../Dockerfile)：`python:3.11-slim`，build 時動態抓 Debian 版本對應的 Microsoft repo、`msodbcsql18`、PyPI 套件。
 - [`Dockerfile.frontend`](../Dockerfile.frontend)：`node:20-alpine` build、`nginx:1.27-alpine` runtime。
-- [`backend/requirements.txt`](../backend/requirements.txt)：部分套件有範圍或未 pin，例如 `akasha-terminal[light]>=1.7`、`httpx`、`pyodbc`。
+- [`backend/requirements.txt`](../backend/requirements.txt)：Akasha 已固定為 `akasha-terminal[light]==1.8.4`，Uvicorn 固定為 `0.31.1`；`httpx>=0.28.1,<1.0`、`pyodbc` 與其他間接依賴仍未完全 pin。
 - Ollama 歷史命令使用 `ollama/ollama:latest`。
 
 以上 tag 都會漂移。Docker 官方明確指出 image tag 是 mutable，若要可重現應 pin digest。

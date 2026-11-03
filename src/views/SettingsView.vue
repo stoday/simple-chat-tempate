@@ -74,6 +74,54 @@ const submitAccount = async () => {
 const users = ref([])
 const usersLoading = ref(false)
 const adminNotice = ref(null)
+const showCreateUser = ref(false)
+const creatingUser = ref(false)
+const newUserForm = reactive({ email: '', display_name: '', password: '', role: 'user' })
+
+const resetNewUser = () => {
+  const defaultRole = config.value?.roles?.default_role || 'user'
+  Object.assign(newUserForm, {
+    email: '', display_name: '', password: '',
+    role: roleOptions.value.includes(defaultRole) ? defaultRole : roleOptions.value[0],
+  })
+}
+
+const openCreateUser = () => {
+  resetNewUser()
+  adminNotice.value = null
+  showCreateUser.value = true
+}
+
+const cancelCreateUser = () => {
+  showCreateUser.value = false
+  resetNewUser()
+}
+
+const createUser = async () => {
+  if (!isAdmin.value || creatingUser.value) return
+  creatingUser.value = true
+  adminNotice.value = null
+  try {
+    const { data } = await apiClient.post('/users', { ...newUserForm })
+    users.value = [...users.value, data]
+    cancelCreateUser()
+    adminNotice.value = { type: 'success', text: '使用者已新增。' }
+  } catch (err) {
+    const detail = err?.response?.data?.detail
+    const messages = {
+      'Email already registered': '此 Email 已有帳號，請使用其他 Email。',
+      'Invalid role': '角色無效，請重新選擇。',
+      'password cannot be longer than 72 bytes': '密碼過長，請縮短後再試。',
+    }
+    adminNotice.value = {
+      type: 'error',
+      text: messages[detail] || (typeof detail === 'string' ? detail : '新增使用者失敗，請確認 Email 與密碼格式。'),
+    }
+  } finally {
+    creatingUser.value = false
+  }
+}
+
 const ragFiles = ref([])
 const ragLoading = ref(false)
 const ragNotice = ref(null)
@@ -565,13 +613,47 @@ const testEmbeddingModel = async () => {
       <div class="section-header">
         <div>
           <h2>使用者管理</h2>
-          <p>管理員可以更新角色，或從工作空間移除使用者。</p>
+          <p>管理員可以新增使用者、更新角色，或從工作空間移除使用者。</p>
         </div>
-        <button class="btn btn-secondary" @click="loadUsers" :disabled="usersLoading">
-          <i class="ph ph-arrows-clockwise"></i>
-          重新整理
-        </button>
+        <div class="edit-actions">
+          <button v-if="!showCreateUser" class="btn btn-primary" type="button" data-testid="open-create-user" @click="openCreateUser">
+            <i class="ph ph-user-plus"></i>
+            新增使用者
+          </button>
+          <button class="btn btn-secondary" @click="loadUsers" :disabled="usersLoading || creatingUser">
+            <i class="ph ph-arrows-clockwise"></i>
+            重新整理
+          </button>
+        </div>
       </div>
+
+      <form v-if="showCreateUser" class="form-grid" aria-label="新增使用者" @submit.prevent="createUser">
+        <label>
+          Email
+          <input name="email" type="email" v-model="newUserForm.email" autocomplete="off" required :disabled="creatingUser" />
+        </label>
+        <label>
+          顯示名稱
+          <input name="display_name" type="text" v-model="newUserForm.display_name" maxlength="120" :disabled="creatingUser" />
+        </label>
+        <label>
+          初始密碼
+          <input name="password" type="password" v-model="newUserForm.password" autocomplete="new-password" minlength="8" maxlength="128" required :disabled="creatingUser" />
+          <small class="field-help">至少 8 個字元。建立後請將初始密碼另行提供給使用者。</small>
+        </label>
+        <label>
+          角色
+          <select name="role" v-model="newUserForm.role" required :disabled="creatingUser">
+            <option v-for="role in roleOptions" :key="role" :value="role">{{ roleLabel(role) }}</option>
+          </select>
+        </label>
+        <div class="actions edit-actions">
+          <button class="btn btn-ghost" type="button" :disabled="creatingUser" @click="cancelCreateUser">取消</button>
+          <button class="btn btn-primary" type="submit" :disabled="creatingUser || usersLoading">
+            {{ creatingUser ? '正在新增...' : '建立帳號' }}
+          </button>
+        </div>
+      </form>
 
       <p v-if="adminNotice" :class="['status', adminNotice.type]">
         {{ adminNotice.text }}

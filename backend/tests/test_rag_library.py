@@ -1,4 +1,5 @@
 from types import SimpleNamespace
+from unittest.mock import create_autospec
 
 from fastapi.testclient import TestClient
 
@@ -9,6 +10,37 @@ def _admin_headers(client: TestClient) -> dict:
     register_user(client, "admin@example.com", "password123", "Admin")
     token = login_user(client, "admin@example.com", "password123")
     return auth_header(token)
+
+
+def test_index_and_query_follow_installed_akasha_rag_interface(client, monkeypatch):
+    import akasha
+    import backend.main as main
+    import backend.tools as tools
+
+    rag = create_autospec(akasha.RAG, instance=True, return_value="Warranty policy retrieved")
+    adapter = SimpleNamespace(
+        RAG=lambda **kwargs: rag,
+        summary=lambda **kwargs: lambda **options: "Warranty policy",
+    )
+    monkeypatch.setattr(main, "akasha", adapter)
+    monkeypatch.setattr(tools, "akasha", adapter)
+    headers = _admin_headers(client)
+    uploaded = client.post(
+        "/api/admin/rag-files",
+        files={"files": ("warranty.txt", b"Warranty lasts two years.", "text/plain")},
+        headers=headers,
+    )
+    assert uploaded.status_code == 201
+    indexed = client.post(
+        "/api/admin/rag-files/index",
+        json={"file_ids": [uploaded.json()[0]["id"]]},
+        headers=headers,
+    )
+    assert indexed.status_code == 200, indexed.text
+    assert tools.documents_rag_function("How long is the warranty?") == "Warranty policy retrieved"
+    assert rag.call_count == 2
+    assert rag.call_args.kwargs["prompt"] == "How long is the warranty?"
+    assert rag.call_args.kwargs["data_source"]
 
 
 def test_build_index_uses_configured_models_and_persists_success(
@@ -23,8 +55,8 @@ def test_build_index_uses_configured_models_and_persists_success(
         def __init__(self, **kwargs):
             captured["rag_options"] = kwargs
 
-        def __call__(self, *, data_sources, prompt):
-            captured["data_sources"] = data_sources
+        def __call__(self, *, data_source, prompt):
+            captured["data_sources"] = data_source
             captured["prompt"] = prompt
             return "ok"
 
@@ -84,7 +116,7 @@ def test_failed_index_attempt_is_persisted(client: TestClient, monkeypatch):
         def __init__(self, **kwargs):
             pass
 
-        def __call__(self, *, data_sources, prompt):
+        def __call__(self, *, data_source, prompt):
             raise RuntimeError("embedding service unavailable")
 
     monkeypatch.setattr(
@@ -121,7 +153,7 @@ def test_changing_embedding_model_requires_rebuild(client: TestClient, monkeypat
         def __init__(self, **kwargs):
             pass
 
-        def __call__(self, *, data_sources, prompt):
+        def __call__(self, *, data_source, prompt):
             return "ok"
 
     class SuccessfulSummary:
@@ -178,7 +210,7 @@ def test_searchable_sources_include_only_currently_indexed_files(
         def __init__(self, **kwargs):
             pass
 
-        def __call__(self, *, data_sources, prompt):
+        def __call__(self, *, data_source, prompt):
             return "ok"
 
     class SuccessfulSummary:
@@ -253,7 +285,7 @@ def test_agent_registers_document_tool_only_when_sources_are_searchable(
         def __init__(self, **kwargs):
             pass
 
-        def __call__(self, *, data_sources, prompt):
+        def __call__(self, *, data_source, prompt):
             return "ok"
 
     class SuccessfulSummary:
@@ -298,7 +330,7 @@ def test_build_index_skips_already_indexed_files(client: TestClient, monkeypatch
         def __init__(self, **kwargs):
             pass
 
-        def __call__(self, *, data_sources, prompt):
+        def __call__(self, *, data_source, prompt):
             calls["rag"] += 1
             return "ok"
 
@@ -348,7 +380,7 @@ def test_summary_failure_does_not_undo_successful_index(client: TestClient, monk
         def __init__(self, **kwargs):
             pass
 
-        def __call__(self, *, data_sources, prompt):
+        def __call__(self, *, data_source, prompt):
             return "ok"
 
     def failing_summary(**kwargs):
@@ -432,11 +464,11 @@ def test_rag_query_rebuilds_instance_when_configured_model_changes(
         def __init__(self, **kwargs):
             captured.update(kwargs)
 
-        def __call__(self, *, data_sources, prompt):
+        def __call__(self, *, data_source, prompt):
             return "fresh response"
 
     class OldRag:
-        def __call__(self, *, data_sources, prompt):
+        def __call__(self, *, data_source, prompt):
             raise AssertionError("stale RAG instance was used")
 
     rag_state.set_rag_instance(

@@ -177,6 +177,10 @@ class RegisterRequest(BaseModel):
     display_name: Optional[str] = Field(default=None, max_length=120)
 
 
+class CreateUserRequest(RegisterRequest):
+    role: str = Field(default="user", min_length=1)
+
+
 class LoginRequest(BaseModel):
     email: EmailStr
     password: str = Field(min_length=8, max_length=128)
@@ -1644,6 +1648,34 @@ async def read_current_user(current_user: UserResponse = Depends(get_current_use
     return current_user
 
 
+@app.post("/api/users", response_model=UserResponse, status_code=status.HTTP_201_CREATED)
+def create_user(
+    payload: CreateUserRequest,
+    db: sqlite3.Connection = Depends(get_db),
+    current_user: UserResponse = Depends(get_current_user),
+) -> UserResponse:
+    require_admin(current_user)
+    roles_cfg = _load_app_config().get("roles", {})
+    allowed_roles = roles_cfg.get("allowed", ["admin", "user"])
+    if payload.role not in allowed_roles:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid role")
+    email = normalize_email(payload.email)
+    try:
+        password_hash = hash_password(payload.password)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    try:
+        cursor = db.execute(
+            "INSERT INTO user (email, password_hash, role, display_name) VALUES (?, ?, ?, ?)",
+            (email, password_hash, payload.role, payload.display_name),
+        )
+    except sqlite3.IntegrityError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Email already registered") from exc
+    create_conversation_for_user(db, cursor.lastrowid, payload.display_name or "New Chat")
+    db.commit()
+    return row_to_user(get_user_row_or_404(cursor.lastrowid, db))
+
+
 @app.get("/api/users", response_model=List[UserResponse])
 def list_users(
     db: sqlite3.Connection = Depends(get_db),
@@ -1838,7 +1870,7 @@ def index_rag_files(
             embedding_model=cfg["embedding_model"],
         )
         print('*** ' + str(data_sources))
-        test_response = ak(data_sources=data_sources, prompt="測試")
+        test_response = ak(data_source=data_sources, prompt="測試")
         if test_response:
             print("Akasha RAG test response:", test_response)
         indexed_ok = True

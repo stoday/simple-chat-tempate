@@ -19,8 +19,9 @@
 
 ## 📋 系統需求
 
-- **Python**: 3.8 以上
-- **Node.js**: 16 以上（前端需要）
+- **Python**: 建議 3.11（與 Docker 一致；本機驗證為 3.11.11）
+- **Node.js**: 建議 22（前端需要；本機驗證為 22.17.1）
+- **uv**: 以下本機 Python 環境建立與套件安裝指令使用 uv
 - **作業系統**: Windows / macOS / Linux
 
 ---
@@ -30,15 +31,27 @@
 ### 1️⃣ 後端安裝
 
 #### (1) 建立虛擬環境
+以下指令皆從專案根目錄執行，虛擬環境位於根目錄 `.venv`。
+
 ```powershell
-cd backend
-python -m venv .venv
-.\.venv\Scripts\activate
+uv venv --python 3.11 .venv
+.\.venv\Scripts\Activate.ps1
 ```
 
 #### (2) 安裝依賴套件
 ```powershell
-pip install -r backend/requirements.txt
+uv pip install --python .venv/Scripts/python.exe -r backend/requirements.txt -r tests/requirements.txt
+```
+
+後端固定使用 `akasha-terminal[light]==1.8.4` 與 `uvicorn[standard]==0.31.1`；
+Uvicorn 版本需符合 Akasha 的 MCP 依賴。Docker 也會讀取相同的
+`backend/requirements.txt`，升級後須重新建置 backend image。
+
+可用以下指令確認安裝版本及依賴完整性：
+
+```powershell
+.\.venv\Scripts\python.exe -c "from importlib.metadata import version; print(version('akasha-terminal'))"
+uv pip check --python .venv/Scripts/python.exe
 ```
 
 #### (3) 設定環境變數
@@ -109,14 +122,11 @@ npm install
 
 ```powershell
 # 方式 1：使用啟動腳本（推薦）
-cd backend
-.\.venv\Scripts\activate
-cd ..
+.\.venv\Scripts\Activate.ps1
 .\start_dev.bat
 
 # 方式 2：手動啟動
-cd backend
-.\.venv\Scripts\activate
+.\.venv\Scripts\Activate.ps1
 uvicorn backend.main:app --reload --reload-exclude "*.db" --reload-exclude "chat_uploads/*" --reload-exclude "rag_files/*" --host 0.0.0.0 --port 8000
 ```
 
@@ -126,14 +136,11 @@ uvicorn backend.main:app --reload --reload-exclude "*.db" --reload-exclude "chat
 
 ```powershell
 # 方式 1：使用啟動腳本（推薦）
-cd backend
-.\.venv\Scripts\activate
-cd ..
+.\.venv\Scripts\Activate.ps1
 .\start_prod.bat
 
 # 方式 2：手動啟動
-cd backend
-.\.venv\Scripts\activate
+.\.venv\Scripts\Activate.ps1
 uvicorn backend.main:app --host 0.0.0.0 --port 8000
 ```
 
@@ -146,6 +153,15 @@ uvicorn backend.main:app --host 0.0.0.0 --port 8000
 - API 文檔（Swagger UI）：`http://localhost:8000/docs`
 - 首次啟動會自動建立 SQLite 資料庫與檔案儲存目錄
 - 第一位註冊的使用者會自動成為 `admin`
+
+### 管理員新增與刪除使用者
+
+管理員登入後，進入「設定 → 使用者管理 → 新增使用者」，填寫 Email、
+顯示名稱、初始密碼與角色，再按「建立帳號」。角色選項來自 `config.toml`
+的 `[roles].allowed`；新增後管理員仍維持原帳號登入，請另行提供初始密碼給新使用者。
+
+使用者列表也可編輯或刪除帳號；刪除前會要求確認，且不能刪除目前登入的管理員。
+帳號刪除後，該帳號無法再登入，原有登入 Token 也無法繼續存取 API。
 
 ### 啟動前端（可選）
 
@@ -299,9 +315,7 @@ P2025_SIMPLECHAT/
 執行後端測試：
 
 ```powershell
-cd backend
-.\.venv\Scripts\activate
-pytest tests -v
+.\.venv\Scripts\python.exe -m pytest backend/tests -v -p no:cacheprovider --basetemp=.test-tmp/pytest
 ```
 
 測試涵蓋：
@@ -310,7 +324,7 @@ pytest tests -v
 - ✅ 訊息發送與附件上傳
 - ✅ Admin 專屬功能
 
-> 如需清空測試資料，刪除 `backend/simplechat.db` 即可。
+> 本機測試使用臨時 SQLite、上傳目錄與假 Agent，不需要刪除既有資料庫；通過不代表已驗證真實 LLM 或 MSSQL 連線。
 
 ---
 

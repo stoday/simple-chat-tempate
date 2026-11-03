@@ -768,7 +768,7 @@ def documents_rag_function(query: str) -> str:
     data_sources = _build_rag_data_sources()
     if not data_sources:
         return "目前沒有已建立索引的 RAG 文件。"
-    response = ak(data_sources=data_sources, prompt=query)
+    response = ak(data_source=data_sources, prompt=query)
 
     return response
 

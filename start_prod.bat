@@ -11,8 +11,8 @@ REM Check if virtual environment is activated
 if not defined VIRTUAL_ENV (
     echo [WARNING] Virtual environment not detected!
     echo Please activate the virtual environment first:
-    echo   cd backend
-    echo   .\.venv\Scripts\activate
+    echo   Run from the project root:
+    echo   .\.venv\Scripts\Activate.ps1
     echo.
     pause
     exit /b 1

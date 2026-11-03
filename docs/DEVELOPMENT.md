@@ -42,11 +42,13 @@ backend/
 ## 🛠 後端環境設定
 
 1. **建立虛擬環境並安裝依賴**
+   從專案根目錄執行，使用 Python 3.11 與根目錄 `.venv`：
+
    ```powershell
-   cd backend
-   python -m venv .venv
-   .\.venv\Scripts\activate
-   pip install -r backend/requirements.txt
+   uv venv --python 3.11 .venv
+   .\.venv\Scripts\Activate.ps1
+   uv pip install --python .venv/Scripts/python.exe -r backend/requirements.txt -r tests/requirements.txt
+   uv pip check --python .venv/Scripts/python.exe
    ```
 2. **設定環境變數（.env）**
    ```
@@ -66,12 +68,14 @@ backend/
    - 後端提供 `GET /api/config` 供前端讀取。
 
 4. **依賴說明**
-   - `fastapi`, `uvicorn[standard]`: 服務主架構。
+   - `fastapi==0.110.3`, `uvicorn[standard]==0.31.1`: 服務主架構；Uvicorn 符合 Akasha 1.8.4 的 MCP 依賴。
+   - `akasha-terminal[light]==1.8.4`: Agent、RAG 與模型整合；本機與 Docker 使用同一份 requirements。
    - `python-jose[cryptography]`: JWT。
    - `bcrypt==5.0.0`: 密碼雜湊；後端直接使用 bcrypt API，避免 Passlib 1.7.4 與 bcrypt 5.x 的 backend 不相容。
    - `python-multipart`: 處理上傳。
    - `python-dotenv`: 載入 `.env`。
-   - `httpx==0.26.0`, `pytest`: 後端測試。
+   - `httpx>=0.28.1,<1.0`, `pytest==8.3.2`: 後端測試；遠端測試工具使用相同 HTTPX 範圍。
+   - `tomli>=2.0,<3.0`: 讀取 `config.toml`。
 
 ---
 
@@ -84,6 +88,7 @@ backend/
 |      | `GET /api/auth/me`        | 取得登入者資訊。 |
 | App Config | `GET /api/config` | 回傳 `config.toml` 合併後的品牌/主題/角色設定。 |
 | Users | `GET /api/users` (admin) | 列出所有使用者。 |
+|       | `POST /api/users` (admin) | 建立帳號：`email`、`password`、選填 `display_name` 與 `role`（預設 `user`）；角色須在 `config.toml` 的允許清單內。成功回傳 201 與使用者資料，不回傳密碼或切換管理員登入狀態。 |
 |      | `GET/PATCH/DELETE /api/users/{id}` | 本人可查/改自身，admin 可管理所有人。 |
 | Conversations | `GET /api/conversations` | 回傳使用者的所有對話，並附上訊息數。 |
 |               | `POST /api/conversations` | 建立新對話。 |
@@ -119,13 +124,11 @@ backend/
 
 ## 🧪 測試
 
-- 測試檔：`backend/tests/test_auth_users.py`, `backend/tests/test_messages.py`
+- 測試檔：`backend/tests/`（使用者、訊息、SSE、RAG、模型設定、SQL workflow 等）
 - 工具：`pytest` + FastAPI `TestClient`
 - 執行：
   ```powershell
-  cd backend
-  .\.venv\Scripts\activate
-  pytest tests -q
+  .\.venv\Scripts\python.exe -m pytest backend/tests -q -p no:cacheprovider --basetemp=.test-tmp/pytest
   ```
 - 內容涵蓋：
   - 帳號註冊、登入、角色檢查。
@@ -133,7 +136,7 @@ backend/
   - 文字與附件訊息、跨對話隔離。
   - 管理員發送 assistant 訊息、模擬回覆等。
 
-若測試需要清空 DB，只要刪除 `backend/simplechat.db` 後重新啟動即可。
+測試會使用臨時 SQLite、上傳目錄與假 Agent，無須刪除既有資料庫，也不驗證真實 LLM 或 MSSQL 連線。
 
 ---
 

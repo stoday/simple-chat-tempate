@@ -17,6 +17,7 @@ vi.mock('../services/api', () => ({ default: apiClient }))
 
 import { useChatStore } from './chat'
 
+const browserToken = () => `test.${btoa(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 3600 }))}.signature`
 
 const event = (messageId, sequence, type, payload = {}) => ({
   version: 1,
@@ -47,7 +48,7 @@ describe('chat store agent stream', () => {
     setActivePinia(createPinia())
     vi.clearAllMocks()
     localStorage.clear()
-    localStorage.setItem('auth_token', 'browser-token')
+    localStorage.setItem('auth_token', browserToken())
   })
 
   it('applies fetch-streamed execution events to the pending assistant message', async () => {
@@ -84,7 +85,7 @@ describe('chat store agent stream', () => {
     expect(globalThis.fetch).toHaveBeenCalledWith(
       '/api/messages/11/stream?after_sequence=0',
       expect.objectContaining({
-        headers: { Authorization: 'Bearer browser-token', Accept: 'text/event-stream' }
+        headers: { Authorization: `Bearer ${localStorage.getItem('auth_token')}`, Accept: 'text/event-stream' }
       })
     )
   })
