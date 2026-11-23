@@ -393,6 +393,32 @@ def test_run_sql_workflow_repairs_database_error_before_returning():
     assert any("invalid column" in issue for issue in calls[0])
 
 
+def test_ollama_sql_stages_set_enough_context_for_the_schema(monkeypatch):
+    from unittest.mock import Mock
+
+    import backend.tools as tools
+
+    model = Mock()
+    load_model = Mock(return_value=model)
+    build_agent = Mock()
+    monkeypatch.setattr(tools, "handle_model", load_model)
+    monkeypatch.setattr(tools.akasha, "agents", build_agent)
+
+    cfg = {
+        "model_name": "ollama:http://127.0.0.1:11434@gemma4:26b",
+        "temperature": 0.0,
+        "max_input_tokens": 64000,
+        "max_output_tokens": 4096,
+    }
+    tools._build_sql_stage_agent(cfg, "stage prompt")
+
+    load_model.assert_called_once_with(
+        cfg["model_name"], temperature=0.0, max_output_tokens=4096
+    )
+    model.model_copy.assert_called_once_with(update={"num_ctx": 32_768})
+    assert build_agent.call_args.kwargs["model"] is model.model_copy.return_value
+
+
 def test_database_query_tool_wraps_the_staged_workflow(monkeypatch):
     import backend.tools as tools
 

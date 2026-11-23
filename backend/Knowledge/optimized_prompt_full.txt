@@ -1,26 +1,64 @@
-[DIALECT AND VERIFIED BUSINESS KNOWLEDGE]
+[HERAN T-SQL REPORTING RULES]
 
-- Use Microsoft SQL Server T-SQL. Use TOP, DATEADD/DATEDIFF, ISNULL, CAST, and
-  CONVERT; do not use MySQL-only syntax such as LIMIT, IFNULL, or backticks.
-- Sales tables use [HERAN].[dbo].[table]. Never use two-part names or treat *_ent
-  values as database/schema names.
-- Posted documents use status S. Normal sales usually require smdoa_stus='S',
-  smdob_014='1', and smdob_loc<>'AU'. Returns usually require smsrb_stus='S' and
-  smsrb_loc<>'AU'; omit a default only when the user explicitly asks.
-- Use smdoa_pstdt/smdob_pstdt for sales dates. For datetime ranges use
-  column >= start AND column < end. Convert string dates before date grouping.
-- Metric meanings: sales/order frequency = COUNT(DISTINCT smdob_docno);
-  return count = COUNT(DISTINCT smsrb_docno); return quantity = SUM(smsrb_qty);
-  sales amount = SUM(smdob.smdob_005); unit-price variation = smdob_005/smdob_qty
-  after excluding NULL or zero quantities.
-- Product category is wmmta_ud012. Join wmmta using enterprise, site, and itemno.
-  Salespeople use smrta.smrta_001 as the key and smrta.smrta_002 as the display name,
-  joined from smdoa.smdoa_ud008; valid salesperson rows normally have smrta_stus='Y'
-  and a nonblank name.
-- Key examples: smdoa-smdob use ent/site/docno; smsra-smsrb use ent/site/docno;
-  wmmta uses ent/site/itemno; smrta uses ent/site plus the salesperson code.
-- If a name, field, metric, or join key is uncertain, consult this Schema. Never guess.
-- Return plain-text SQL only; do not put HTML tags in SQL or aliases.
+Use one read-only SQL Server SELECT (CTEs are allowed). Qualify each physical
+table as [HERAN].[dbo].[table]. Use TOP for a requested or implied row limit.
+Do not use LIMIT, HTML, backticks or dynamic date functions.
+
+Sales use smdob (shipment lines) joined to smdoa (shipment headers) on all
+three keys: smdob_ent = smdoa_ent, smdob_site = smdoa_site, smdob_docno = smdoa_docno.
+Default sales conditions, including category and salesperson reports:
+smdoa_stus = 'S' AND smdob_014 = '1' AND smdob_loc <> 'AU'.
+Use smdoa_pstdt (posting timestamp). smdoa_docdt is the document date, and
+smdob does not provide a verified smdob_pstdt. Preserve a different explicit
+user-requested metric, date type or filter when supported by the schema.
+
+- Popularity, order frequency or sales frequency: COUNT(DISTINCT smdob_docno)
+  by smdob_itemno, highest first. smdob_001 is the display name. Use quantity
+  only for a question asking for units or quantity.
+- Return frequency: COUNT(DISTINCT smsrb_docno) by smsrb_itemno, highest first.
+  Return quantity and least product problems: SUM(smsrb_qty) by smsrb_itemno,
+  ascending for least. Both use smsrb (return lines) with smsrb_stus = 'S'
+  and smsrb_loc <> 'AU', and smsrb_001 for display. With no date requested,
+  use the full history and rank products present in eligible return lines.
+  If a needed field is on the return header, join smsra on ent/site/docno.
+- Unit-price spread: MAX(unit_price) - MIN(unit_price), by smdob_itemno.
+  Use smdob_005 / smdob_qty with decimal arithmetic and a nonzero
+  denominator. Require smdob_qty IS NOT NULL, smdob_qty <> 0 and at least
+  two distinct valid unit prices in HAVING. Rank the spread descending.
+- Sales amount: SUM(smdob_005), the line's original-currency, pre-tax amount.
+  Product category comes from wmmta_ud012 (R liquid crystal, A air conditioning,
+  F refrigerator, W washer, O other appliances). smdob_014 is only the
+  normal/gift flag. LEFT JOIN wmmta by ent/site/itemno. For rankings of known
+  product categories, exclude NULL and blank category codes and group by
+  wmmta_ud012. When unclassified rows are requested, keep them separate from O.
+- Best salespeople rank by sales amount. Join smrta on smrta_ent = smdoa_ent,
+  smrta_site = smdoa_site, and smrta_001 = smdoa_ud008. Require smrta_stus = 'Y'
+  and a nonblank smrta_002. Group by smrta_001 and display smrta_002.
+
+Use the stated reference date for calendar-relative periods, with the
+question's explicit as-of date taking precedence. For a period through a
+calendar day, upper bound is the following day, exclusive. A year includes
+Jan 1 through December 31 and ends exclusively at the following Jan 1.
+Filter timestamp ranges as column >= 'YYYY-MM-DD' AND column < 'YYYY-MM-DD'.
+Use no date filter when the question specifies no dates. Do not redefine
+calendar periods with FORMAT, YEAR or GETDATE.
+
+Period comparisons use the same filter and measure in each period. The Plan's
+date_range covers both periods and comparison_periods records each period.
+For overall growth, group a CTE by a named period using CASE on smdoa_pstdt,
+then return earlier total, later total, later minus earlier, and growth percent
+(100.0 * difference / NULLIF(earlier total, 0)). Use no product grouping here.
+For biggest sales declines, aggregate by product code. Keep products with
+earlier sales. Treat absent later sales as zero, calculate earlier minus
+later, filter strictly positive declines, and rank by decline descending.
+Apply the date_range bounds and both exact period bounds, using conditional
+aggregation or CTEs. Use TOP 5 for a plural biggest-declines question with no
+stated count. For any other ranking, honor an explicit N or use TOP 1 for a
+singular highest or lowest. Leave unrestricted lists without TOP.
+
+Group products and people by their stable codes. Aggregate display names
+(e.g. MIN) or look them up after aggregation. Use a JOIN only when needed.
+Use the schema for verified identifiers and never invent a column.
 
 [Schema]
 # Database Schema Prompt (Compact)
@@ -917,72 +955,3 @@ Description: 銷退明細檔
 - smsrb_modid: 資料修改者 [nvarchar(20)]
 - smsrb_moddt: 資料修改日 [datetime]
 - smsrb_crtid: 資料建立者 [nvarchar(20)]
-[FINAL SQL WORKFLOW]
-
-Before executing, make this short plan:
-
-[SQL_PLAN]
-intent | metric | entity_key | base_table | joins | filters | date_range |
-group_by | having | order_by | top | null_policy
-[/SQL_PLAN]
-
-Apply these rules to every request:
-
-1. Preserve the user's dates, filters, metric, comparison periods, and TOP value.
-   Never replace explicit dates with GETDATE() or an inferred period.
-2. Group, count, rank, and aggregate by a stable entity key. A name is display-only;
-   never group by a name alone when an identifier exists.
-3. Every JOIN needs a purpose and all verified compound keys. Use LEFT JOIN for a
-   descriptive/master table unless matching rows are required by the question.
-4. The GROUP BY grain must match the requested entity; every selected non-aggregate
-   expression must be grouped or summarized.
-5. SELECT, HAVING, ORDER BY, and TOP must use the same metric. Comparisons/differences
-   require enough valid observations before ranking or calculating.
-6. Use explicit half-open ranges: date_column >= start AND date_column < end.
-7. Handle NULL and blank dimensions explicitly; never silently map them to "其他".
-8. Use only verified T-SQL tables and columns. If execution fails, inspect the error,
-   repair the SQL without changing the user's metric, and execute it again. Answer
-   only after a successful result; never fabricate a result.
-
-[GENERAL PLAN CONTRACT]
-
-The Query Plan is mandatory for every database question, including questions with
-no date restriction. Always output date_range as an object with column, start, and
-end. When the user gives no date, use null for all three values and do not invent a
-date filter or a dynamic date. When the user gives dates, preserve them exactly and
-use a half-open range.
-
-Represent every join with table, join_type, and keys. The keys list must contain
-short key names such as ent, site, docno, itemno, or code; it must not omit any
-part of a compound business key. A descriptive master table such as wmmta must be
-LEFT JOINed and fully qualified as [HERAN].[dbo].[wmmta]. Do not change a
-descriptive join to INNER JOIN merely to obtain a label.
-
-When a question compares two or more periods, use the same stable entity key and
-metric in every period. Use explicit half-open date ranges for each period, then
-compare the period aggregates with conditional aggregation or separate CTEs. Do
-not use FORMAT, YEAR, or a display label as a substitute for the date filter. Keep
-only entities with the required observations and apply the requested difference
-condition before ranking.
-
-A stable code identifies an entity; a transaction snapshot name or a master-table
-name is display-only. It is valid to display either verified name when they describe
-the same entity, but never group, count, rank, or compare by the name alone. For
-dimension rankings, retain the dimension's valid-status and nonblank-name policy
-when the schema provides one. For salesperson dimensions, join the document
-business code to the salesperson master business code with all applicable
-enterprise/site keys, and exclude inactive or blank salesperson records.
-
-Add a JOIN only when it is needed for a selected field, filter, metric, or required
-business condition. Do not join a descriptive master merely because it has a name
-column when the base transaction table already supplies the display name. Every
-unnecessary JOIN can duplicate or remove rows and must be omitted.
-
-For transaction-line entities, the line table's verified ``*_001`` snapshot name
-is already a valid display label: use ``smdob_001`` for sales lines and
-``smsrb_001`` for return lines when the question only asks for product code and
-name. Do not add wmmta just to obtain a product name. Join wmmta only when the
-question needs a master-only attribute such as category or another field absent
-from the transaction line.
-
-Use TOP only when the user asks for a row limit, and never use LIMIT in SQL Server.

@@ -1,6 +1,8 @@
 # type: ignore
 import akasha
 import akasha.agent.agent_tools as at
+from akasha.helper import handle_model
+from calendar import monthrange
 from contextvars import ContextVar
 from .rag_state import get_rag_data_sources, get_rag_instance
 import pandas as pd
@@ -11,7 +13,7 @@ import json
 import subprocess
 import sys
 from pathlib import Path
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from typing import Any, List
 import rich
 import traceback
@@ -419,10 +421,26 @@ def _call_sql_stage_agent(agent, prompt: str) -> str:
     return str(result)
 
 
+def _configured_agent_model(cfg: dict):
+    model_name = cfg["model_name"]
+    provider, _, model_spec = model_name.lower().partition(":")
+    family = model_spec.rsplit("@", 1)[-1].partition(":")[0]
+    if provider != "ollama" or family != "gemma4":
+        return model_name
+
+    # The verified schema exceeds the automatic 4K context on an L4. Use the
+    # same context in chat and SQL so Ollama can reuse the loaded model.
+    return handle_model(
+        model_name,
+        temperature=cfg["temperature"],
+        max_output_tokens=cfg["max_output_tokens"],
+    ).model_copy(update={"num_ctx": 32_768})
+
+
 def _build_sql_stage_agent(cfg: dict, system_prompt: str):
     return akasha.agents(
         tools=[],
-        model=cfg["model_name"],
+        model=_configured_agent_model(cfg),
         temperature=cfg["temperature"],
         system_prompt=system_prompt,
         language="zh",
@@ -444,62 +462,166 @@ def database_query_function(question: str) -> str:
         db.close()
 
     knowledge = get_db_table_content()
+    shared_prompt = f"Verified HERAN database knowledge:\n{knowledge}\n\n"
     plan_agent = _build_sql_stage_agent(
         cfg,
-        """
-You are the Query Plan stage for a SQL Server database assistant.
-Return JSON only. Do not generate SQL and do not call tools.
-The JSON must contain intent, metric, entity_key, display_fields, base_table,
-joins, filters, date_range, group_by, having, order_by, top, and null_policy.
-Preserve every explicit date, metric, filter, comparison period, and limit.
-Use stable identifiers for entity_key; names are display fields only.
+        shared_prompt + """
+You are the Query Plan stage for read-only HERAN SQL Server queries.
+Return exactly one JSON object.
+Use the business rules to resolve the question before choosing columns.
+Follow this JSON shape and replace the sample values:
+{"intent":"sales_frequency","metric":"COUNT(DISTINCT smdob_docno)",
+ "entity_key":["smdob_itemno"],"display_fields":["smdob_001"],"base_table":"smdob",
+ "joins":[{"table":"smdoa","join_type":"inner","keys":["ent","site","docno"]}],
+ "filters":["smdoa_stus = 'S'","smdob_014 = '1'","smdob_loc <> 'AU'"],
+ "date_range":{"column":null,"start":null,"end":null},"comparison_periods":[],
+ "group_by":["smdob_itemno"],"having":[],"order_by":"metric DESC","top":1,
+ "null_policy":"Use the reporting rule for this metric"}
+Keep filters as simple unqualified SQL predicates, without aliases or brackets.
+Put dates in date_range and comparison_periods, separate from filters. Every
+date range is start-inclusive, end-exclusive. For a calendar-relative period,
+subtract the requested months or years from the as-of date for start, then
+add one day to the as-of date for end. For example, three months as of
+2030-06-12 has start 2030-03-12 and end 2030-06-13. Follow the explicit as-of
+date in the question when provided. Use plain column names in date_range and
+group_by. A full calendar month ends on the first day of the following month,
+exclusive. For comparisons, date_range encloses the requested periods.
+Set date_range.column to smdoa_pstdt whenever a sales question has any date
+restriction, including a comparison. Each compared month is its own period.
+For September versus October 2030, use:
+date_range: {"column":"smdoa_pstdt","start":"2030-09-01","end":"2030-11-01"}
+comparison_periods:
+[{"label":"2030-09","start":"2030-09-01","end":"2030-10-01"},
+ {"label":"2030-10","start":"2030-10-01","end":"2030-11-01"}].
+For overall period growth, use entity_key: ["period"], group_by: ["period"],
+display_fields: [], and top: null. Here period is a calculated label used to
+aggregate each whole period, independent of product or person.
+Preserve the user's metric, dates, filters, comparison direction and row limit.
+For a product return count or quantity ranking, use base_table smsrb and
+joins: [] whenever the question needs no field from another table. The status,
+warehouse, code, display name, quantity and return document number are already
+on smsrb. For sales metrics use base_table smdob and include this join:
+{"table":"smdoa","join_type":"inner","keys":["ent","site","docno"]}.
+For salesperson rankings, add this exact join entry and include filters
+smrta_stus = 'Y' and smrta_002 <> '':
+{"table":"smrta","join_type":"inner","keys":["ent","site","code"]}.
+keys contains abstract key names only. For smrta, use the literal key "code"
+to denote smdoa_ud008 = smrta_001. Never put physical column names in keys.
+Group product and salesperson rankings by code alone, and put the display
+name only in display_fields.
+For unit-price spread use metric "MAX(unit_price) - MIN(unit_price)" and
+having: ["COUNT(DISTINCT unit_price) >= 2"]. unit_price is computed from
+smdob_005 / NULLIF(smdob_qty, 0), including for the distinct-price check.
+Do not use the stored smdob_004 price for this metric. Put quantity validity
+conditions in filters, separate from the aggregate condition in having.
 """,
     )
     sql_agent = _build_sql_stage_agent(
         cfg,
-        """
+        shared_prompt + """
 You are the SQL generation stage for a SQL Server database assistant.
-Return SQL Server T-SQL only. Do not return Markdown or an explanation.
-The supplied Query Plan is already validated. Do not change its metric, dates,
-filters, entity key, grouping, join keys, ordering, or limit.
-Use the verified three-part table form [HERAN].[dbo].[table] for every table.
-Use LEFT JOIN for descriptive wmmta and never use LIMIT; use TOP only when the
-validated Query Plan contains a numeric top value.
+Return one SQL Server SELECT query as plain text, with optional CTEs.
+Translate the validated Plan without changing its business meaning. Use
+[HERAN].[dbo].[table] for physical tables, simple aliases and unbracketed
+column names such as h.smdoa_pstdt. Include the exact half-open date predicates
+for date_range, plus the predicates for each comparison period. Use TOP only
+for a numeric top in the Plan. For a whole-period comparison, name the grouped
+period column period, then compute the comparison from the period totals.
+Use only the physical table joins specified by the Plan.
+For a ranking, return the stable code, display name when available, and the
+metric used to rank. Aggregate display names with MIN instead of putting them
+in GROUP BY beside their corresponding product or salesperson code.
+For unit prices and growth rates, wrap the denominator in NULLIF(value, 0),
+even when a related filter already excludes zero.
+For unit-price spread use a single SELECT over the joined base tables, without
+derived tables or APPLY. With d as the smdob alias, use the same expression
+d.smdob_005 / NULLIF(d.smdob_qty, 0) inside MAX, MIN and COUNT(DISTINCT ...).
+Never substitute smdob_004. Place COUNT(DISTINCT ...) >= 2 in HAVING and keep
+the quantity conditions in WHERE.
+For sales declines, select MIN(line_name) AS product_name inside the product
+aggregate CTE with the earlier and later totals. In the outer ranking SELECT,
+use that output alias directly and filter out zero or negative declines.
 """,
     )
     repair_agent = _build_sql_stage_agent(
         cfg,
-        """
+        shared_prompt + """
 You are the SQL repair stage for a SQL Server database assistant.
-Return SQL Server T-SQL only. Repair only the listed validation or execution
-errors. Preserve the Query Plan, user metric, explicit dates, filters, entity
-key, grouping, ordering, and limit.
-Use verified three-part table names [HERAN].[dbo].[table], use LEFT JOIN for
-descriptive wmmta, and use TOP rather than LIMIT when a row limit is required.
+Return one SQL Server SELECT query as plain text, with optional CTEs. Fix the
+listed issues while retaining the validated metric, dates, filters, entity
+key, grouping, comparison and limit. Use [HERAN].[dbo].[table] for physical
+tables and unbracketed column names. Match date predicates and required
+filters in the Plan, and keep all compound join keys and the required join type.
+For a ranking, retain the ranked metric and aggregate display names separately
+from the stable grouping code.
 """,
     )
 
-    def make_plan_prompt(user_question: str, source: str) -> str:
-        return f"Knowledge:\n{source}\n\nUser question:\n{user_question}"
+    def make_plan_prompt(user_question: str) -> str:
+        reference_date = datetime.now(timezone(timedelta(hours=8))).date()
+        next_date = reference_date + timedelta(days=1)
+        sales_default = ""
+        if re.search(
+            r"(?:銷路|銷售(?:狀況|表現)?)\s*(?:最好|最佳|最高)|賣得?\s*最好|最好賣",
+            user_question,
+        ):
+            year_offset, month_index = divmod(reference_date.month - 4, 12)
+            year, month = reference_date.year + year_offset, month_index + 1
+            day = min(reference_date.day, monthrange(year, month)[1])
+            start_date = reference_date.replace(year=year, month=month, day=day)
+            sales_default = (
+                "\n\nFor this best-selling inquiry, use HERAN data. In the bare "
+                "phrase 「銷路最好」, 銷路 means a product ranking, even when "
+                "a month or another date range is specified. For product "
+                'rankings use entity_key: ["smdob_itemno"], group_by: ["smdob_itemno"], '
+                'display_fields: ["smdob_001"]. An explicitly named channel, '
+                "store, region or other dimension takes precedence. "
+                "Use SUM(smdob_005) "
+                "descending unless another metric is specified. Take the first "
+                "one unless a different limit is requested. For a product "
+                "ranking with no period, or for the past three months through "
+                "the reference day, use "
+                f"smdoa_pstdt >= '{start_date.isoformat()}' AND "
+                f"smdoa_pstdt < '{next_date.isoformat()}'. This is the date_range "
+                "for the default product ranking even when the question is short. "
+                "Honor any explicit dimension, metric, period, different as-of "
+                "date or limit in the question."
+            )
+        return (
+            f"User question:\n{user_question}\n\n"
+            f"Reference date in Asia/Taipei: {reference_date.isoformat()}\n"
+            f"If a relative period includes this reference day, its exclusive "
+            f"end is {next_date.isoformat()}. Use this exact end for a request "
+            f"for the past N months or years relative to this reference day."
+            f"{sales_default}"
+        )
 
-    def make_sql_prompt(user_question: str, plan: dict, source: str) -> str:
-        return f"Knowledge:\n{source}\n\nValidated Query Plan:\n{json.dumps(plan, ensure_ascii=False, indent=2)}\n\nUser question:\n{user_question}"
+    def make_sql_prompt(user_question: str, plan: dict) -> str:
+        return (
+            f"User question:\n{user_question}\n\n"
+            f"Validated Query Plan:\n{json.dumps(plan, ensure_ascii=False)}"
+        )
 
-    def make_repair_prompt(sql: str, plan: dict, issues: list[str], source: str) -> str:
-        return f"Knowledge:\n{source}\n\nValidated Query Plan:\n{json.dumps(plan, ensure_ascii=False, indent=2)}\n\nSQL candidate:\n{sql}\n\nErrors to repair:\n- " + "\n- ".join(issues)
+    def make_repair_prompt(sql: str, plan: dict, issues: list[str]) -> str:
+        error_list = "\n- ".join(issues)
+        return (
+            f"Errors to repair:\n- {error_list}\n\n"
+            f"Validated Query Plan:\n{json.dumps(plan, ensure_ascii=False)}\n\n"
+            f"SQL candidate:\n{sql}"
+        )
 
     try:
         result = run_sql_workflow(
             question,
             knowledge=knowledge,
-            plan_agent=lambda q, source: _call_sql_stage_agent(
-                plan_agent, make_plan_prompt(q, source)
+            plan_agent=lambda q, _: _call_sql_stage_agent(
+                plan_agent, make_plan_prompt(q)
             ),
-            sql_agent=lambda q, plan, source: _call_sql_stage_agent(
-                sql_agent, make_sql_prompt(q, plan, source)
+            sql_agent=lambda q, plan, _: _call_sql_stage_agent(
+                sql_agent, make_sql_prompt(q, plan)
             ),
-            repair_agent=lambda sql, plan, issues, source: _call_sql_stage_agent(
-                repair_agent, make_repair_prompt(sql, plan, issues, source)
+            repair_agent=lambda sql, plan, issues, _: _call_sql_stage_agent(
+                repair_agent, make_repair_prompt(sql, plan, issues)
             ),
             execute_sql=execute_sql_query,
             on_stage=_emit_sql_workflow_stage,
@@ -529,9 +651,12 @@ descriptive wmmta, and use TOP rather than LIMIT when a row limit is required.
 database_query_tool = akasha.create_tool(
     tool_name="database_query_workflow_tool",
     tool_description=(
-        "執行資料庫問題的分階段 SQL workflow。輸入自然語言資料庫問題；"
-        "工具會先建立並驗證 Query Plan，再生成、驗證、必要時修復並執行 SQL。"
-        "只在問題需要 HERAN SQL Server 即時資料時使用。"
+        "查詢禾聯 SQL Server 的實際銷售、退貨或其他內部營運資料。"
+        "公司未指名時，這類查詢預設是禾聯。像「哪個銷路最好？」這種口語查詢，"
+        "可直接用工具查詢。傳入使用者原問句及對話中已明確的期間、指標、比較範圍、筆數。"
+        "工具會套用業務定義、規劃並執行查詢。若採預設，回答時說明是近三個月的銷售額。"
+        "回答若引用查詢區間的日期上界，請用自然語言註明「不含結束日」。"
+        "僅在需要禾聯實際資料時使用。"
     ),
     func=database_query_function,
 )
@@ -825,7 +950,7 @@ def build_agent(stream: bool = False):
         tool_list.insert(5, documents_rag_tool)
     return akasha.agents(
         tools=tool_list,
-        model=cfg["model_name"],
+        model=_configured_agent_model(cfg),
         temperature=cfg["temperature"],
         system_prompt=cfg.get("system_prompt") or "",
         language='zh',
