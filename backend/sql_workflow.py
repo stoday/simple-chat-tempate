@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass
+from datetime import date, timedelta
 from typing import Any, Mapping
 
 
@@ -43,6 +44,13 @@ _REQUIRED_PLAN_FIELDS = (
     "null_policy",
 )
 
+_SQL_IDENTIFIER = r"(?:\[[^\]]+\]|[^\W\d]\w*)"
+_SCALAR_AGGREGATE = (
+    rf"(?P<function>count(?:_big)?|sum|avg|min|max)\s*\(\s*"
+    rf"(?P<distinct>distinct\s+)?"
+    rf"(?P<column>\*|(?:{_SQL_IDENTIFIER}\s*\.\s*)?{_SQL_IDENTIFIER})\s*\)"
+)
+
 _COMPOUND_JOIN_KEYS = {
     "smdoa": {"ent", "site", "docno"},
     "smsra": {"ent", "site", "docno"},
@@ -56,6 +64,13 @@ _COMPOUND_JOIN_LABELS = {
     "wmmta": "ent/site/itemno",
     "smrta": "ent/site/code",
 }
+
+_RELATIVE_PERIOD = re.compile(
+    r"(?:最近|過去|近)\s*[\d一二兩三四五六七八九十百]+\s*(?:個\s*)?(?:日|天|週|月|年)"
+    r"|[\d一二兩三四五六七八九十百]+\s*(?:個\s*)?(?:日|天|週|月|年)\s*(?:以?內)"
+    r"|\b(?:past|last)\s+\d+\s+(?:days?|weeks?|months?|years?)\b",
+    re.IGNORECASE,
+)
 
 _DEFAULT_NULL_POLICY = (
     "Keep NULL and blank dimensions separate; label them as unclassified only "
@@ -92,7 +107,9 @@ def _canonical_plan_identifier(value: Any) -> Any:
     return text.split(".")[-1] if "." in text else text
 
 
-def normalise_query_plan(plan: Mapping[str, Any]) -> dict[str, Any]:
+def normalise_query_plan(
+    plan: Mapping[str, Any], *, question: str = "", reference_date: date | None = None
+) -> dict[str, Any]:
     """Convert common LLM field aliases to the internal plan contract.
 
     This adapter accepts harmless naming differences, but derives compound join
@@ -120,6 +137,25 @@ def normalise_query_plan(plan: Mapping[str, Any]) -> dict[str, Any]:
         date_range = dict(date_range)
         if "column" not in date_range and "field" in date_range:
             date_range["column"] = date_range["field"]
+        if (
+            reference_date
+            and date_range.get("end") == reference_date.isoformat()
+            and not normalised.get("comparison_periods")
+            and _RELATIVE_PERIOD.search(question)
+        ):
+            # A reference date sets the clock. Explicit range restrictions keep
+            # their own boundaries, including requests to exclude the last day.
+            reference = re.escape(reference_date.isoformat())
+            question_without_reference = re.sub(
+                rf"查詢基準日\s*[：:]\s*{reference}", "", question
+            )
+            explicit_boundary = re.search(
+                r"\d{4}[-/年]\d{1,2}|(?:不含|不包括|排除|未含|之前)|\b(?:exclude|excluding|before)\b",
+                question_without_reference,
+                flags=re.IGNORECASE,
+            )
+            if not explicit_boundary:
+                date_range["end"] = (reference_date + timedelta(days=1)).isoformat()
         normalised["date_range"] = date_range
     else:
         normalised["date_range"] = {"column": None, "start": None, "end": None}
@@ -159,10 +195,30 @@ def normalise_query_plan(plan: Mapping[str, Any]) -> dict[str, Any]:
             ]
             converted_joins.append(join)
         normalised["joins"] = converted_joins
+        if any(
+            isinstance(join, Mapping) and join.get("table") == "smrta"
+            for join in converted_joins
+        ):
+            for field in ("entity_key", "group_by"):
+                if isinstance(normalised.get(field), list):
+                    normalised[field] = [
+                        "smrta_001" if value == "code" else value for value in normalised[field]
+                    ]
 
     base_table = _short_table_name(normalised.get("base_table"))
     if base_table:
         normalised["base_table"] = base_table
+
+    # Some model responses omit the label while explicitly describing a scalar
+    # result. Incomplete plans and labelled grouped plans still require keys.
+    if (
+        "result_grain" not in normalised
+        and all(normalised.get(field) == [] for field in ("entity_key", "display_fields", "group_by"))
+        and all(normalised.get(field) is None for field in ("order_by", "top"))
+        and all(normalised.get(field) in (None, []) for field in ("having", "comparison_periods"))
+        and _scalar_plan_metric(normalised) is not None
+    ):
+        normalised["result_grain"] = "scalar"
     return normalised
 
 
@@ -174,6 +230,23 @@ def _clean_sql_candidate(sql: str) -> str:
     return text
 
 
+def _scalar_metric(match: re.Match[str] | None) -> tuple[str, bool, str] | None:
+    if match is None:
+        return None
+    function = match["function"].lower()
+    distinct = bool(match["distinct"])
+    column = _canonical_plan_identifier(match["column"]).strip().lower()
+    if column == "*" and (function not in {"count", "count_big"} or distinct):
+        return None
+    return function, distinct, column
+
+
+def _scalar_plan_metric(plan: Mapping[str, Any]) -> tuple[str, bool, str] | None:
+    return _scalar_metric(
+        re.fullmatch(_SCALAR_AGGREGATE, str(plan.get("metric", "")).strip(), flags=re.IGNORECASE)
+    )
+
+
 def validate_query_plan(plan: Mapping[str, Any]) -> list[str]:
     """Return deterministic violations for a proposed Query Plan."""
 
@@ -182,8 +255,24 @@ def validate_query_plan(plan: Mapping[str, Any]) -> list[str]:
         if field not in plan:
             issues.append(f"Missing Query Plan field: {field}")
 
+    result_grain = plan.get("result_grain", "grouped")
+    if result_grain not in ("grouped", "scalar"):
+        issues.append("result_grain must be grouped or scalar")
+
     entity_key = plan.get("entity_key")
-    if not isinstance(entity_key, list) or not entity_key or not all(
+    if result_grain == "scalar":
+        if entity_key != [] or plan.get("group_by") != [] or plan.get("display_fields") != []:
+            issues.append("A scalar aggregate requires empty entity_key, group_by, and display_fields")
+        if plan.get("top") is not None or plan.get("order_by") is not None:
+            issues.append("A scalar aggregate cannot rank or limit groups")
+        if plan.get("having") not in (None, []) or plan.get("comparison_periods") not in (None, []):
+            issues.append("A scalar aggregate cannot have HAVING or comparison periods")
+        base_table = str(plan.get("base_table") or "")
+        if not re.fullmatch(r"[a-z_]\w*", base_table, flags=re.IGNORECASE):
+            issues.append("A scalar aggregate requires a base table")
+        if _scalar_plan_metric(plan) is None:
+            issues.append("A scalar aggregate requires one aggregate function over a column or COUNT(*)")
+    elif not isinstance(entity_key, list) or not entity_key or not all(
         isinstance(value, str) and value.strip() for value in entity_key
     ):
         issues.append("A stable entity key is required")
@@ -239,7 +328,7 @@ def validate_query_plan(plan: Mapping[str, Any]) -> list[str]:
 
     if not isinstance(plan.get("filters"), list):
         issues.append("filters must be a list")
-    if not isinstance(plan.get("group_by"), list) or not plan.get("group_by"):
+    if result_grain != "scalar" and (not isinstance(plan.get("group_by"), list) or not plan.get("group_by")):
         issues.append("group_by must identify the requested entity grain")
     if not isinstance(plan.get("null_policy"), str) or not plan.get("null_policy", "").strip():
         issues.append("null_policy is required")
@@ -286,6 +375,22 @@ def validate_sql(sql: str, plan: Mapping[str, Any]) -> list[str]:
         issues.append("SQL must not contain HTML")
     if "getdate(" in normalised or "current_date" in normalised:
         issues.append("SQL must not replace an explicit date with a dynamic date")
+
+    if plan.get("result_grain") == "scalar":
+        table = re.escape(str(plan.get("base_table", "")))
+        projection = re.match(
+            rf"^select\s+{_SCALAR_AGGREGATE}(?:\s+(?:as\s+)?{_SQL_IDENTIFIER})?"
+            rf"\s+from\s+\[heran\]\s*\.\s*\[dbo\]\s*\.\s*\[{table}\]",
+            normalised,
+        )
+        expected = _scalar_plan_metric(plan)
+        if expected is None or _scalar_metric(projection) != expected:
+            issues.append("SQL must select the planned scalar aggregate from the planned base table")
+        clauses = re.sub(r"'(?:''|[^'])*'|\[[^\]]+\]", "", normalised)
+        if re.search(r"\b(group\s+by|having|order\s+by|union|intersect|except)\b|\bover\s*\(", clauses):
+            issues.append("Scalar SQL must return one aggregate without grouping, ordering, or set operations")
+        if len(re.findall(r"\bjoin\b", clauses)) != len(plan.get("joins", [])):
+            issues.append("Scalar SQL must use only the planned joins")
 
     metric = str(plan.get("metric", "")).lower()
     if "count_distinct(smdob_docno)" in metric and not re.search(
@@ -371,6 +476,7 @@ def run_sql_workflow(
     execute_sql: Any,
     max_repair_attempts: int = 2,
     on_stage: Any = None,
+    reference_date: date | None = None,
 ) -> SqlWorkflowResult:
     """Run the deterministic Plan -> SQL -> validate -> repair -> execute flow."""
 
@@ -382,7 +488,11 @@ def run_sql_workflow(
         on_stage(event)
 
     emit_stage("planning", "started")
-    plan = normalise_query_plan(parse_query_plan(plan_agent(question, knowledge)))
+    plan = normalise_query_plan(
+        parse_query_plan(plan_agent(question, knowledge)),
+        question=question,
+        reference_date=reference_date,
+    )
     plan_issues = validate_query_plan(plan)
     if plan_issues:
         emit_stage("planning", "failed", issue_count=len(plan_issues))

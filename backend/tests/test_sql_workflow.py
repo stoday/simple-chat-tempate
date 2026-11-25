@@ -1,4 +1,5 @@
 import json
+from datetime import date
 
 import pytest
 
@@ -47,6 +48,160 @@ def valid_plan() -> dict:
         "top": 10,
         "null_policy": "display name may be NULL; do not merge entities",
     }
+
+
+def scalar_plan(metric="MAX(wmmta_moddt)") -> dict:
+    return dict(
+        valid_plan(),
+        result_grain="scalar",
+        intent="查詢料件主檔彙總值",
+        metric=metric,
+        entity_key=[],
+        display_fields=[],
+        base_table="wmmta",
+        joins=[],
+        filters=[],
+        date_range={"column": None, "start": None, "end": None},
+        group_by=[],
+        order_by=None,
+        top=None,
+    )
+
+
+@pytest.mark.parametrize(
+    ("metric", "sql"),
+    [
+        (
+            "MAX(wmmta_moddt)",
+            "SELECT MAX(w.wmmta_moddt) AS latest_modified FROM [HERAN].[dbo].[wmmta] w",
+        ),
+        ("COUNT(*)", "SELECT COUNT(*) AS row_count FROM [HERAN].[dbo].[wmmta]"),
+        (
+            "COUNT(DISTINCT wmmta_itemno)",
+            "SELECT COUNT(DISTINCT [w].[wmmta_itemno]) FROM [HERAN].[dbo].[wmmta] AS [w]",
+        ),
+    ],
+)
+def test_run_sql_workflow_accepts_scalar_aggregate(metric, sql):
+    executed = []
+
+    def execute(query):
+        executed.append(query)
+        return {"ok": True, "result_markdown": "one aggregate row"}
+
+    result = run_sql_workflow(
+        question="請查詢 wmmta 的彙總值",
+        knowledge="test schema",
+        plan_agent=lambda *_: json.dumps(scalar_plan(metric)),
+        sql_agent=lambda *_: sql,
+        repair_agent=lambda *_: pytest.fail("Valid scalar SQL should not need repair"),
+        execute_sql=execute,
+    )
+
+    assert result.plan["result_grain"] == "scalar"
+    assert executed == [sql]
+
+
+def test_normalise_query_plan_recognises_an_unlabelled_scalar_shape():
+    plan = scalar_plan()
+    del plan["result_grain"]
+
+    result = normalise_query_plan(plan)
+
+    assert result["result_grain"] == "scalar"
+    assert validate_query_plan(result) == []
+
+
+@pytest.mark.parametrize("changes", [{"top": 1}, {"group_by": None}, {"metric": "wmmta_moddt"}])
+def test_normalise_query_plan_keeps_incomplete_grouped_queries_invalid(changes):
+    plan = scalar_plan()
+    del plan["result_grain"]
+
+    result = normalise_query_plan(dict(plan, **changes))
+
+    assert "result_grain" not in result
+    assert validate_query_plan(result)
+
+
+def test_grouped_plan_still_requires_a_stable_key():
+    plan = scalar_plan()
+    plan["result_grain"] = "grouped"
+
+    assert "A stable entity key is required" in validate_query_plan(plan)
+    assert "group_by must identify the requested entity grain" in validate_query_plan(plan)
+
+    plan.update(entity_key=["wmmta_itemno"], group_by=["wmmta_itemno"])
+    sql = (
+        "SELECT wmmta_itemno, MAX(wmmta_moddt) FROM [HERAN].[dbo].[wmmta] "
+        "GROUP BY wmmta_itemno"
+    )
+
+    assert validate_query_plan(plan) == []
+    assert validate_sql(sql, plan) == []
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"metric": "wmmta_moddt"},
+        {"metric": "MAX(*)"},
+        {"group_by": ["wmmta_itemno"]},
+        {"display_fields": ["wmmta_itemno"]},
+        {"top": 1},
+        {"base_table": None},
+    ],
+)
+def test_validate_query_plan_rejects_invalid_scalar_shape(changes):
+    assert validate_query_plan(dict(scalar_plan(), **changes))
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT MIN(wmmta_moddt) FROM [HERAN].[dbo].[wmmta]",
+        "SELECT MAX(wmmta_crtdt) FROM [HERAN].[dbo].[wmmta]",
+        "SELECT MAX(wmmta_moddt) FROM [HERAN].[dbo].[wmmtb]",
+        "SELECT TOP 1 MAX(wmmta_moddt) FROM [HERAN].[dbo].[wmmta]",
+        "SELECT MAX(wmmta_moddt), COUNT(*) FROM [HERAN].[dbo].[wmmta]",
+        "SELECT MAX(wmmta_moddt) FROM [HERAN].[dbo].[wmmta] GROUP BY wmmta_itemno",
+        "SELECT MAX(wmmta_moddt) OVER () FROM [HERAN].[dbo].[wmmta]",
+        "SELECT MAX(wmmta_moddt) FROM [HERAN].[dbo].[wmmta] CROSS JOIN [HERAN].[dbo].[wmmtb]",
+    ],
+)
+def test_validate_sql_rejects_changes_to_the_scalar_aggregate(sql):
+    assert validate_sql(sql, scalar_plan())
+
+
+@pytest.mark.parametrize(
+    ("question", "expected_end"),
+    [
+        ("二年內售價差異最大的產品？（查詢基準日：2025-08-20）", "2025-08-21"),
+        ("過去三個月的出貨筆數", "2025-08-21"),
+        ("過去三個月的出貨筆數，不含今天", "2025-08-20"),
+        ("過去三個月的出貨筆數（查詢基準日：2025-06-30）", "2025-08-20"),
+        ("過去三個月的出貨筆數，期間結束日不含 2025-08-20", "2025-08-20"),
+    ],
+)
+def test_normalise_query_plan_includes_reference_day_for_rolling_periods(question, expected_end):
+    plan = valid_plan()
+    plan["date_range"]["end"] = "2025-08-20"
+
+    result = normalise_query_plan(plan, question=question, reference_date=date(2025, 8, 20))
+
+    assert result["date_range"]["end"] == expected_end
+
+
+def test_normalise_query_plan_uses_physical_salesperson_key():
+    plan = valid_plan()
+    plan["entity_key"] = ["code"]
+    plan["group_by"] = ["code"]
+    plan["joins"].append({"table": "smrta", "join_type": "inner", "keys": ["ent", "site", "code"]})
+
+    result = normalise_query_plan(plan)
+
+    assert result["entity_key"] == ["smrta_001"]
+    assert result["group_by"] == ["smrta_001"]
+    assert result["joins"][-1]["keys"] == ["ent", "site", "code"]
 
 
 def test_parse_query_plan_accepts_json_code_fence():
@@ -456,9 +611,39 @@ def test_database_query_tool_wraps_the_staged_workflow(monkeypatch):
     assert result["ok"] is True
     assert result["plan"]["metric"] == "COUNT_DISTINCT(smdob_docno)"
     assert result["repair_attempts"] == 0
-    assert len(stage_prompts) == 3
+    assert len(stage_prompts) == 2
     assert "[HERAN].[dbo]" in stage_prompts[1]
     assert "TOP" in stage_prompts[1]
+
+
+def test_database_query_tool_creates_a_fresh_agent_for_every_repair(monkeypatch):
+    from unittest.mock import Mock
+
+    import backend.tools as tools
+
+    monkeypatch.setattr(tools, "get_connection", Mock())
+    monkeypatch.setattr(tools, "load_llm_config", Mock(return_value={}))
+    monkeypatch.setattr(tools, "get_db_table_content", lambda: "verified knowledge")
+    monkeypatch.setattr(tools, "execute_sql_query", Mock(return_value={"ok": True}))
+    repair_agents = []
+
+    def build_agent(_cfg, prompt):
+        if "Query Plan stage" in prompt:
+            return Mock(return_value=json.dumps(valid_plan()))
+        if "SQL generation stage" in prompt:
+            return Mock(return_value="invalid SQL")
+        result = valid_sql() if repair_agents else "still invalid"
+        repair_agents.append(Mock(return_value=result))
+        return repair_agents[-1]
+
+    monkeypatch.setattr(tools, "_build_sql_stage_agent", build_agent)
+
+    result = json.loads(tools.database_query_function("查詢產品"))
+
+    assert result["ok"] is True
+    assert result["repair_attempts"] == 2
+    for agent in repair_agents:
+        agent.assert_called_once()
 
 
 def test_database_query_tool_forwards_workflow_stage_events_to_progress_sink(monkeypatch):

@@ -183,11 +183,37 @@ def get_db_table_content() -> str:
     return content
 
 
-# 創建工具
+def describe_db_schema(table: str = "") -> str:
+    """Return the documented schema for one table or a list of table names."""
+    content = get_db_table_content()
+    sections = re.split(r"(?m)^\[Table\]", content)[1:]
+    if not sections:
+        return content
+
+    name = table.strip().rsplit(".", 1)[-1].strip("[]").lower()
+    headings = []
+    for section in sections:
+        section = section.strip()
+        heading = section.splitlines()[0]
+        headings.append(heading)
+        table_name = heading.split(" —", 1)[0].rsplit(".", 1)[-1].strip("[]")
+        if name and table_name.lower() == name:
+            return section
+
+    overview = "\n".join(headings)
+    if name:
+        return f"目前的資料表說明未收錄 {name}。已收錄的資料表如下：\n{overview}"
+    return overview
+
+
 table_db_content_tool = akasha.create_tool(
     tool_name="get_db_table_content",
-    tool_description="這是一個查詢資料表內容的工具，可以得知資料庫全部的表單、欄位意義與內容。",
-    func=get_db_table_content
+    tool_description=(
+        "查禾聯 ERP 資料表、欄位的定義與型別，只讀取資料庫結構說明。"
+        "傳入 table（如 wmmta）取得該表欄位。傳入空字串可列出已收錄的資料表。"
+        "查實際日期、筆數、金額或其他資料值時，使用 database_query_workflow_tool。"
+    ),
+    func=describe_db_schema,
 )
 
 
@@ -461,6 +487,7 @@ def database_query_function(question: str) -> str:
     finally:
         db.close()
 
+    reference_date = datetime.now(timezone(timedelta(hours=8))).date()
     knowledge = get_db_table_content()
     shared_prompt = f"Verified HERAN database knowledge:\n{knowledge}\n\n"
     plan_agent = _build_sql_stage_agent(
@@ -514,6 +541,17 @@ having: ["COUNT(DISTINCT unit_price) >= 2"]. unit_price is computed from
 smdob_005 / NULLIF(smdob_qty, 0), including for the distinct-price check.
 Do not use the stored smdob_004 price for this metric. Put quantity validity
 conditions in filters, separate from the aggregate condition in having.
+
+Classify the requested result before generating SQL. Set result_grain to
+"grouped" for breakdowns, per-entity results, period comparisons and rankings,
+including a ranking with TOP 1. For one aggregate over all matching rows, set
+result_grain to "scalar". Set entity_key, display_fields and group_by to [],
+order_by and top to null, and leave having and comparison_periods empty. Use a
+single MAX(column), MIN(column), SUM(column), AVG(column), COUNT(column),
+COUNT(DISTINCT column) or COUNT(*). Keep the required base table, joins and
+filters. Use MAX of the appropriate verified date column for a latest date.
+For an unspecified latest data date in wmmta use MAX(wmmta_moddt), the latest
+modification date, and use wmmta_crtdt when the user asks about creation.
 """,
     )
     sql_agent = _build_sql_stage_agent(
@@ -541,11 +579,14 @@ the quantity conditions in WHERE.
 For sales declines, select MIN(line_name) AS product_name inside the product
 aggregate CTE with the earlier and later totals. In the outer ranking SELECT,
 use that output alias directly and filter out zero or negative declines.
+
+For result_grain "scalar", return a single SELECT of the exact planned
+aggregate with a clear alias, directly from the planned base table. Include
+any planned joins and WHERE filters. Omit CTEs, TOP, GROUP BY, HAVING,
+window functions and ORDER BY.
 """,
     )
-    repair_agent = _build_sql_stage_agent(
-        cfg,
-        shared_prompt + """
+    repair_system_prompt = shared_prompt + """
 You are the SQL repair stage for a SQL Server database assistant.
 Return one SQL Server SELECT query as plain text, with optional CTEs. Fix the
 listed issues while retaining the validated metric, dates, filters, entity
@@ -553,12 +594,13 @@ key, grouping, comparison and limit. Use [HERAN].[dbo].[table] for physical
 tables and unbracketed column names. Match date predicates and required
 filters in the Plan, and keep all compound join keys and the required join type.
 For a ranking, retain the ranked metric and aggregate display names separately
-from the stable grouping code.
-""",
-    )
+from the stable grouping code. For result_grain "scalar", return a single
+SELECT of the exact planned aggregate from the planned base table, with
+planned joins and filters and without TOP, grouping, ranking or windows.
+Output only the corrected SQL query, without a description of the changes.
+"""
 
     def make_plan_prompt(user_question: str) -> str:
-        reference_date = datetime.now(timezone(timedelta(hours=8))).date()
         next_date = reference_date + timedelta(days=1)
         sales_default = ""
         if re.search(
@@ -602,13 +644,15 @@ from the stable grouping code.
             f"Validated Query Plan:\n{json.dumps(plan, ensure_ascii=False)}"
         )
 
-    def make_repair_prompt(sql: str, plan: dict, issues: list[str]) -> str:
+    def repair_sql(sql: str, plan: dict, issues: list[str], _knowledge: str) -> str:
         error_list = "\n- ".join(issues)
-        return (
+        prompt = (
             f"Errors to repair:\n- {error_list}\n\n"
             f"Validated Query Plan:\n{json.dumps(plan, ensure_ascii=False)}\n\n"
             f"SQL candidate:\n{sql}"
         )
+        # Akasha's synchronous calls close their event loop after each attempt.
+        return _call_sql_stage_agent(_build_sql_stage_agent(cfg, repair_system_prompt), prompt)
 
     try:
         result = run_sql_workflow(
@@ -620,11 +664,10 @@ from the stable grouping code.
             sql_agent=lambda q, plan, _: _call_sql_stage_agent(
                 sql_agent, make_sql_prompt(q, plan)
             ),
-            repair_agent=lambda sql, plan, issues, _: _call_sql_stage_agent(
-                repair_agent, make_repair_prompt(sql, plan, issues)
-            ),
+            repair_agent=repair_sql,
             execute_sql=execute_sql_query,
             on_stage=_emit_sql_workflow_stage,
+            reference_date=reference_date,
         )
     except Exception as exc:
         return json.dumps(
@@ -656,6 +699,8 @@ database_query_tool = akasha.create_tool(
         "可直接用工具查詢。傳入使用者原問句及對話中已明確的期間、指標、比較範圍、筆數。"
         "工具會套用業務定義、規劃並執行查詢。若採預設，回答時說明是近三個月的銷售額。"
         "回答若引用查詢區間的日期上界，請用自然語言註明「不含結束日」。"
+        "查單一資料表的最新日期或總筆數也使用此工具。"
+        "回答資料表日期時，說明取得的是建立日、修改日或其他日期。"
         "僅在需要禾聯實際資料時使用。"
     ),
     func=database_query_function,
@@ -932,6 +977,17 @@ chain_of_thought_tool = akasha.create_tool(
 )
 
 
+_CHAT_ROUTING_PROMPT = (
+    "先根據使用者需要的資訊選擇工具。查禾聯 ERP 的實際數據、彙總或報表時，"
+    "直接使用 database_query_workflow_tool。這個工具已內建資料表與欄位定義，"
+    "可以用使用者原問句完成查詢。內部銷售問題未寫公司名時，預設指禾聯。"
+    "get_db_table_content 專用於資料表用途、欄位名稱及型別這類結構問題。"
+    "問公司文件、規章或作業流程時，使用可用的公司文件工具。"
+    "可以直接回答的一般知識、說明或寫作問題直接回答。"
+    "後三類無須呼叫資料庫查詢工具。"
+)
+
+
 def build_agent(stream: bool = False):
     db = get_connection()
     try:
@@ -940,19 +996,23 @@ def build_agent(stream: bool = False):
         db.close()
         
     documents_rag_tool = build_documents_rag_tool()
-    tool_list = [today_tool,
-                 database_query_tool,
-                 exec_python_tool,
-                 google_search_tool,
-                 upload_file_qa_tool,
-                 at.saveJSON_tool()]
+    tool_list = [
+        today_tool,
+        database_query_tool,
+        table_db_content_tool,
+        exec_python_tool,
+        google_search_tool,
+        upload_file_qa_tool,
+        at.saveJSON_tool(),
+    ]
     if _build_rag_data_sources():
-        tool_list.insert(5, documents_rag_tool)
+        tool_list.insert(-1, documents_rag_tool)
+    system_prompt = cfg.get("system_prompt") or ""
     return akasha.agents(
         tools=tool_list,
         model=_configured_agent_model(cfg),
         temperature=cfg["temperature"],
-        system_prompt=cfg.get("system_prompt") or "",
+        system_prompt="\n\n".join(filter(None, (system_prompt, _CHAT_ROUTING_PROMPT))),
         language='zh',
         verbose=True,
         keep_logs=True,
