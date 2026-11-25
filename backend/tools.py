@@ -13,7 +13,7 @@ import json
 import subprocess
 import sys
 from pathlib import Path
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, List
 import rich
 import traceback
@@ -22,6 +22,9 @@ from .rag_library import get_searchable_rag_sources
 from .sql_workflow import run_sql_workflow
 
 
+sql_workflow_user_question: ContextVar[str | None] = ContextVar(
+    "sql_workflow_user_question", default=None
+)
 _sql_workflow_progress_sink: ContextVar[Any] = ContextVar(
     "sql_workflow_progress_sink", default=None
 )
@@ -479,8 +482,69 @@ def _build_sql_stage_agent(cfg: dict, system_prompt: str):
     )
 
 
+_SALES_MONTH = re.compile(
+    r"(?:從|以|在)?(?P<year>\d{4})年(?P<month>\d{1,2})月份?(?:來看|而言|期間)?"
+)
+_PRODUCT_SALES_RANKING = re.compile(
+    r"(?:請問)?(?:禾聯)?哪(?:一)?個(?:產品|商品)?的?"
+    r"(?:銷路最(?:好|佳)|銷售(?:額|金額|表現)?最(?:好|佳|高)|賣得?最好|最暢銷)"
+)
+
+
+def _monthly_product_sales_query(question: str) -> tuple[dict[str, Any], str] | None:
+    """Recognise a standalone product revenue ranking for one calendar month."""
+    compact = re.sub(r"[\s，。！？,.!?]+", "", question)
+    month_match = _SALES_MONTH.search(compact)
+    if month_match is None:
+        return None
+    ranking = compact[:month_match.start()] + compact[month_match.end():]
+    if not _PRODUCT_SALES_RANKING.fullmatch(ranking):
+        return None
+
+    year, month = int(month_match["year"]), int(month_match["month"])
+    if not 1 <= month <= 12 or not 1 <= year < 9999:
+        return None
+    year_offset, month_index = divmod(month, 12)
+    start = date(year, month, 1).isoformat()
+    end = date(year + year_offset, month_index + 1, 1).isoformat()
+    plan = {
+        "intent": "monthly_product_sales_ranking",
+        "result_grain": "grouped",
+        "metric": "SUM(smdob_005)",
+        "entity_key": ["smdob_itemno"],
+        "display_fields": ["smdob_001"],
+        "base_table": "smdob",
+        "joins": [{"table": "smdoa", "join_type": "inner", "keys": ["ent", "site", "docno"]}],
+        "filters": ["smdoa_stus = 'S'", "smdob_014 = '1'", "smdob_loc <> 'AU'"],
+        "date_range": {"column": "smdoa_pstdt", "start": start, "end": end},
+        "group_by": ["smdob_itemno"],
+        "order_by": "metric DESC",
+        "top": 1,
+        "null_policy": "Keep product codes separate and use MIN for the display name.",
+    }
+    sql = f"""SELECT TOP (1)
+    d.smdob_itemno,
+    MIN(d.smdob_001) AS product_name,
+    SUM(d.smdob_005) AS sales_amount
+FROM [HERAN].[dbo].[smdob] AS d
+INNER JOIN [HERAN].[dbo].[smdoa] AS h
+    ON h.smdoa_ent = d.smdob_ent
+   AND h.smdoa_site = d.smdob_site
+   AND h.smdoa_docno = d.smdob_docno
+WHERE h.smdoa_stus = 'S'
+  AND d.smdob_014 = '1'
+  AND d.smdob_loc <> 'AU'
+  AND h.smdoa_pstdt >= '{start}'
+  AND h.smdoa_pstdt < '{end}'
+GROUP BY d.smdob_itemno
+ORDER BY sales_amount DESC, d.smdob_itemno;"""
+    return plan, sql
+
+
 def database_query_function(question: str) -> str:
     """Run a database question through the staged SQL workflow."""
+    original_question = sql_workflow_user_question.get() or question
+    monthly_query = _monthly_product_sales_query(original_question)
     db = get_connection()
     try:
         cfg = load_llm_config(db)
@@ -490,9 +554,7 @@ def database_query_function(question: str) -> str:
     reference_date = datetime.now(timezone(timedelta(hours=8))).date()
     knowledge = get_db_table_content()
     shared_prompt = f"Verified HERAN database knowledge:\n{knowledge}\n\n"
-    plan_agent = _build_sql_stage_agent(
-        cfg,
-        shared_prompt + """
+    plan_system_prompt = shared_prompt + """
 You are the Query Plan stage for read-only HERAN SQL Server queries.
 Return exactly one JSON object.
 Use the business rules to resolve the question before choosing columns.
@@ -552,11 +614,8 @@ COUNT(DISTINCT column) or COUNT(*). Keep the required base table, joins and
 filters. Use MAX of the appropriate verified date column for a latest date.
 For an unspecified latest data date in wmmta use MAX(wmmta_moddt), the latest
 modification date, and use wmmta_crtdt when the user asks about creation.
-""",
-    )
-    sql_agent = _build_sql_stage_agent(
-        cfg,
-        shared_prompt + """
+"""
+    sql_system_prompt = shared_prompt + """
 You are the SQL generation stage for a SQL Server database assistant.
 Return one SQL Server SELECT query as plain text, with optional CTEs.
 Translate the validated Plan without changing its business meaning. Use
@@ -584,8 +643,7 @@ For result_grain "scalar", return a single SELECT of the exact planned
 aggregate with a clear alias, directly from the planned base table. Include
 any planned joins and WHERE filters. Omit CTEs, TOP, GROUP BY, HAVING,
 window functions and ORDER BY.
-""",
-    )
+"""
     repair_system_prompt = shared_prompt + """
 You are the SQL repair stage for a SQL Server database assistant.
 Return one SQL Server SELECT query as plain text, with optional CTEs. Fix the
@@ -644,6 +702,18 @@ Output only the corrected SQL query, without a description of the changes.
             f"Validated Query Plan:\n{json.dumps(plan, ensure_ascii=False)}"
         )
 
+    def plan_query(user_question: str, _knowledge: str) -> str:
+        if monthly_query is not None:
+            return json.dumps(monthly_query[0])
+        agent = _build_sql_stage_agent(cfg, plan_system_prompt)
+        return _call_sql_stage_agent(agent, make_plan_prompt(user_question))
+
+    def generate_sql(user_question: str, plan: dict, _knowledge: str) -> str:
+        if monthly_query is not None:
+            return monthly_query[1]
+        agent = _build_sql_stage_agent(cfg, sql_system_prompt)
+        return _call_sql_stage_agent(agent, make_sql_prompt(user_question, plan))
+
     def repair_sql(sql: str, plan: dict, issues: list[str], _knowledge: str) -> str:
         error_list = "\n- ".join(issues)
         prompt = (
@@ -658,12 +728,8 @@ Output only the corrected SQL query, without a description of the changes.
         result = run_sql_workflow(
             question,
             knowledge=knowledge,
-            plan_agent=lambda q, _: _call_sql_stage_agent(
-                plan_agent, make_plan_prompt(q)
-            ),
-            sql_agent=lambda q, plan, _: _call_sql_stage_agent(
-                sql_agent, make_sql_prompt(q, plan)
-            ),
+            plan_agent=plan_query,
+            sql_agent=generate_sql,
             repair_agent=repair_sql,
             execute_sql=execute_sql_query,
             on_stage=_emit_sql_workflow_stage,
@@ -696,7 +762,8 @@ database_query_tool = akasha.create_tool(
     tool_description=(
         "查詢禾聯 SQL Server 的實際銷售、退貨或其他內部營運資料。"
         "公司未指名時，這類查詢預設是禾聯。像「哪個銷路最好？」這種口語查詢，"
-        "可直接用工具查詢。傳入使用者原問句及對話中已明確的期間、指標、比較範圍、筆數。"
+        "可直接用工具查詢。未指明通路、門市等維度時，「哪個銷路最好」指產品銷售排行。"
+        "傳入完整原問句，包括問號後的月份或其他限制，以及對話中已明確的期間、指標、比較範圍、筆數。"
         "工具會套用業務定義、規劃並執行查詢。若採預設，回答時說明是近三個月的銷售額。"
         "回答若引用查詢區間的日期上界，請用自然語言註明「不含結束日」。"
         "查單一資料表的最新日期或總筆數也使用此工具。"

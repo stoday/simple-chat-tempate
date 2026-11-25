@@ -2,6 +2,8 @@ from types import SimpleNamespace
 
 from pathlib import Path
 
+import pytest
+
 
 def test_build_agent_routes_questions_with_an_empty_configured_prompt(client, monkeypatch):
     import backend.tools as tools
@@ -60,3 +62,37 @@ def test_exec_python_code_writes_generated_files_to_configured_upload_root(tmp_p
     assert generated[0].read_bytes() == b"png"
     assert generated[0].as_posix() in result
     assert not (tmp_path / "backend" / "chat_uploads" / "chart.png").exists()
+
+
+@pytest.mark.parametrize(
+    ("question", "start", "end"),
+    [
+        ("以2024年12月份來看，哪個產品的銷售額最高？", "2024-12-01", "2025-01-01"),
+        ("請問哪個商品賣得最好？2025年2月", "2025-02-01", "2025-03-01"),
+    ],
+)
+def test_monthly_product_sales_uses_complete_calendar_month(question, start, end):
+    from backend.tools import _monthly_product_sales_query
+
+    plan, sql = _monthly_product_sales_query(question)
+
+    assert plan["date_range"] == {"column": "smdoa_pstdt", "start": start, "end": end}
+    assert f"h.smdoa_pstdt >= '{start}'" in sql
+    assert f"h.smdoa_pstdt < '{end}'" in sql
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "哪個銷路最好？",
+        "2025年11月哪個通路銷售額最高？",
+        "哪個銷路最好？從2025年11月份來看，僅限台北門市。",
+        "哪個產品銷售量最高？2025年11月",
+        "哪個銷路最好？從2025年11月起",
+        "2025年10月和2025年11月哪個產品賣得最好？",
+    ],
+)
+def test_monthly_product_sales_leaves_other_scopes_to_the_planner(question):
+    from backend.tools import _monthly_product_sales_query
+
+    assert _monthly_product_sales_query(question) is None

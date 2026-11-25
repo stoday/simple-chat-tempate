@@ -48,6 +48,7 @@ from .tools import (
     get_agent,
     reset_sql_workflow_progress_sink,
     set_sql_workflow_progress_sink,
+    sql_workflow_user_question,
 )
 
 load_dotenv()
@@ -756,6 +757,7 @@ def _run_reply_worker(
             progress_token = set_sql_workflow_progress_sink(
                 lambda event: result_queue.put(("event", ("workflow_stage", event)))
             )
+            question_token = sql_workflow_user_question.set(content)
             try:
                 reply_payload = build_reply(
                     content,
@@ -768,6 +770,7 @@ def _run_reply_worker(
                     result_queue,
                 )
             finally:
+                sql_workflow_user_question.reset(question_token)
                 reset_sql_workflow_progress_sink(progress_token)
             result_queue.put(("ok", reply_payload))
         finally:

@@ -377,3 +377,57 @@ def test_sql_workflow_stage_events_are_streamed_through_existing_sse_contract(
         "stage": "planning",
         "status": "started",
     }
+
+
+def test_monthly_product_sales_uses_original_chat_question(client, monkeypatch):
+    import backend.main as main
+    import backend.tools as tools
+    from .test_sql_workflow import valid_plan, valid_sql
+
+    original = "哪個銷路最好？從 2025 年 11 月份來看"
+    rewritten = "查詢 2025 年 11 月銷售額最高的銷售通路"
+    invalid_plan = valid_plan()
+    invalid_plan["filters"].append("smdoa_ud008 = smpta_001")
+    tool_results = []
+    executed_sql = []
+
+    def stage_agent(_cfg, prompt):
+        if "Query Plan stage" in prompt:
+            return lambda **_: json.dumps(invalid_plan)
+        return lambda **_: valid_sql()
+
+    def execute_sql(sql):
+        executed_sql.append(sql)
+        return {"ok": True, "result_markdown": "Test product and sales totals"}
+
+    class ChatAgent:
+        def __call__(self, *, question, include_thinking):
+            assert original in question
+            tool_results.append(json.loads(tools.database_query_function(rewritten)))
+            yield {"type": "answer", "data": "Done"}
+
+    monkeypatch.setattr(main, "get_agent", lambda **_: ChatAgent())
+    monkeypatch.setattr(tools, "_build_sql_stage_agent", stage_agent)
+    monkeypatch.setattr(tools, "execute_sql_query", execute_sql)
+
+    _, _, _, token = bootstrap_admin_and_user(client)
+    conversation_id = create_conversation(client, token, "Monthly product sales")
+    created = client.post(
+        "/api/messages",
+        data={"content": original, "conversation_id": str(conversation_id)},
+        headers=auth_header(token),
+    )
+    assert created.status_code == 200
+    message_id = created.json()["reply"]["id"]
+    streamed = client.get(f"/api/messages/{message_id}/stream", headers=auth_header(token))
+
+    assert streamed.status_code == 200
+    assert len(tool_results) == 1
+    assert tool_results[0]["ok"], tool_results[0]
+    assert tool_results[0]["plan"]["group_by"] == ["smdob_itemno"]
+    assert tool_results[0]["plan"]["date_range"] == {
+        "column": "smdoa_pstdt", "start": "2025-11-01", "end": "2025-12-01"
+    }
+    assert len(executed_sql) == 1
+    assert "SUM(d.smdob_005)" in executed_sql[0]
+    assert "smpta" not in executed_sql[0].lower()
