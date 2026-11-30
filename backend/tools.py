@@ -863,8 +863,9 @@ def exec_python_code(code: str, output_path: str | None = None):
         env["HERANCHAT_CHART_FONT"] = str(Path(__file__).resolve().parents[1] / "TaipeiSansTCBeta-Regular.ttf")
         env["CHAT_UPLOAD_ROOT"] = str(output_dir)
         
+        runner = Path(__file__).with_name("chart_script_runner.py")
         proc_result = subprocess.run(
-            [sys.executable, str(script_file)],
+            [sys.executable, str(runner), str(script_file)],
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -943,9 +944,7 @@ exec_python_tool = akasha.create_tool(
        - 若產生了檔案，請 `print(f'file_path: {path}')` 以便追蹤並提供下載。
     4) **繪圖規范**：
        - 使用 matplotlib 的 `savefig` 將圖片儲存為 PNG。成功產出的圖片會自動附於回覆。
-       - 繁體中文請用 `font_path = os.environ["HERANCHAT_CHART_FONT"]` 取得 TaipeiSansTCBeta-Regular.ttf。
-         先用 `fm.fontManager.addfont(font_path)` 載入字型，再用
-         `plt.rcParams["font.family"] = fm.FontProperties(fname=font_path).get_name()` 套用到圖名、座標軸、刻度和圖例。
+       - Matplotlib 會自動使用 TaipeiSansTCBeta-Regular.ttf 補齊繁中文字形。圖名、座標軸、刻度和圖例可直接使用繁體中文。
     5) **常用函式庫**：提供 pandas, matplotlib, numpy, statsmodels, openpyxl 等。
     
     # 限制

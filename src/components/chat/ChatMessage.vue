@@ -17,24 +17,23 @@ const getUploadBase = () => '/chat_uploads'
 const md = new MarkdownIt({
   html: true,
   breaks: true,
-  linkify: true,
-  highlight: function (str, lang) {
-    const language = lang || 'code'
-    let highlighted = ''
-    
-    if (lang && hljs.getLanguage(lang)) {
-      try {
-        highlighted = hljs.highlight(str, { language: lang, ignoreIllegals: true }).value
-      } catch (__) {
-        highlighted = md.utils.escapeHtml(str)
-      }
-    } else {
-      highlighted = md.utils.escapeHtml(str)
-    }
+  linkify: true
+})
 
-    const label = language.toUpperCase()
-    // 使用 details/summary 實現預設摺疊
-    return `<details class="code-block-details">
+md.renderer.rules.fence = (tokens, index) => {
+  const { info, content } = tokens[index]
+  const lang = md.utils.unescapeAll(info).trim().split(/\s+/)[0]
+  let highlighted = md.utils.escapeHtml(content)
+  if (lang && hljs.getLanguage(lang)) {
+    try {
+      highlighted = hljs.highlight(content, { language: lang, ignoreIllegals: true }).value
+    } catch {
+      // Keep the escaped source if the highlighter fails.
+    }
+  }
+
+  const label = md.utils.escapeHtml((lang || 'code').toUpperCase())
+  return `<details class="code-block-details">
               <summary class="code-block-summary">
                 <div class="summary-content">
                   <i class="ph ph-terminal-window"></i>
@@ -44,8 +43,7 @@ const md = new MarkdownIt({
               </summary>
               <pre class="hljs"><code>${highlighted}</code></pre>
             </details>`
-  }
-})
+}
 
 
 const parsedContent = computed(() => {
@@ -199,6 +197,38 @@ const normalizeUploadUrl = (rawPath) => {
   return `${getUploadBase()}/${relative}`.replace(/([^:]\/)\/+/g, '$1')
 }
 
+const isInlineImage = (url) => /\.(png|jpe?g|gif|webp)$/i.test(url)
+const attachmentImageUrls = computed(() =>
+  (Array.isArray(props.message.files) ? props.message.files : [])
+    .map((file) => normalizeUploadUrl(file.url || file.file_path))
+    .filter((url) => url && isInlineImage(url))
+)
+
+const resolveImageAttachment = (url) => {
+  const prefix = `${getUploadBase()}/`
+  if (!url?.startsWith(prefix)) return url
+  const filename = url.slice(prefix.length)
+  if (filename.includes('/') || !isInlineImage(filename)) return url
+
+  // Generated files have their own directory. The model may use the old
+  // top-level URL when referring to an image attached to this message.
+  const name = md.normalizeLink(filename)
+  return attachmentImageUrls.value.find((attachmentUrl) =>
+    md.normalizeLink(attachmentUrl.slice(attachmentUrl.lastIndexOf('/') + 1)) === name
+  ) || url
+}
+
+const renderMarkdownLink = md.renderer.rules.link_open
+md.renderer.rules.link_open = (tokens, index, options, env, renderer) => {
+  const token = tokens[index]
+  const href = token.attrGet('href')
+  const attachmentUrl = resolveImageAttachment(href)
+  if (attachmentUrl !== href) token.attrSet('href', attachmentUrl)
+  return renderMarkdownLink
+    ? renderMarkdownLink(tokens, index, options, env, renderer)
+    : renderer.renderToken(tokens, index, options)
+}
+
 const imageUrls = computed(() => {
   // 先清理 content 中的所有 localhost URL
   const rawContent = (props.message.content || '').replace(/\\/g, '/')
@@ -207,12 +237,6 @@ const imageUrls = computed(() => {
     '/chat_uploads/'
   )
   
-  const attachmentUrls = Array.isArray(props.message.files)
-    ? props.message.files
-        .map((file) => normalizeUploadUrl(file.url || file.file_path))
-        .filter(Boolean)
-        .filter((url) => /\.(png|jpe?g|gif|webp)$/i.test(url)) // 只顯示圖片檔案
-    : []
   const matches = []
   const addMatches = (regex) => {
     const found = content.match(regex)
@@ -225,11 +249,10 @@ const imageUrls = computed(() => {
   const cleaned = matches
     .map((item) => item.replace(/[)\],.;，。！？、；：]+$/, ''))
     .map((item) => normalizeUploadUrl(item))
-    .filter((item) => item && /\.(png|jpe?g|gif|webp)$/i.test(item))
-  const deduped = Array.from(new Set(cleaned))
-  const all = Array.from(new Set([...deduped, ...attachmentUrls]))
-  
-  return all
+    .filter((item) => item && isInlineImage(item))
+    .map(resolveImageAttachment)
+
+  return [...new Set([...cleaned, ...attachmentImageUrls.value])]
 })
 
 const getFileName = (url) => {
@@ -246,6 +269,30 @@ const getFileName = (url) => {
 // 元件級的 container ref，避免使用 document.querySelector 全域選取
 const containerRef = ref(null)
 
+async function copyCode(code) {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(code.textContent || '')
+      return true
+    }
+  } catch {
+    // Try copying a selection when the Clipboard API is denied.
+  }
+
+  const selection = document.getSelection()
+  if (!selection) return false
+  selection.selectAllChildren(code)
+  try {
+    if (document.execCommand?.('copy')) {
+      selection.removeAllRanges()
+      return true
+    }
+  } catch {
+    // Leave the source selected for manual copying.
+  }
+  return false
+}
+
 // 將複製按鈕加到每個 code block 的右上角（只在本元件內尋找）
 function addCopyButtons() {
   const container = containerRef.value
@@ -259,7 +306,7 @@ function addCopyButtons() {
     // 若已經插入過按鈕則跳過
     if (pre.querySelector('.copy-btn')) return
 
-    const codeEl = pre.querySelector('code')
+    const codeEl = pre.querySelector(':scope > code')
     if (!codeEl) return
 
     const btn = document.createElement('button')
@@ -274,17 +321,15 @@ function addCopyButtons() {
         <rect x="8" y="4" width="13" height="13" rx="2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
       </svg>`
 
+    const icon = btn.innerHTML
+    let resetLabel
     btn.addEventListener('click', async (e) => {
       e.stopPropagation()
-      try {
-        await navigator.clipboard.writeText(codeEl.textContent || '')
-        const original = btn.innerHTML
-        btn.innerText = '已複製'
-        setTimeout(() => { btn.innerHTML = original }, 1400)
-      } catch (err) {
-        console.error('Copy failed', err)
-        btn.innerText = '錯誤'
-        setTimeout(() => { btn.innerHTML = original }, 1400)
+      const copied = await copyCode(codeEl)
+      clearTimeout(resetLabel)
+      btn.textContent = copied ? '已複製' : '請手動複製'
+      if (copied) {
+        resetLabel = setTimeout(() => { btn.innerHTML = icon }, 1400)
       }
     })
 

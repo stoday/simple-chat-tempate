@@ -51,6 +51,8 @@ def test_exec_python_code_writes_generated_files_to_configured_upload_root(tmp_p
 
     result = tools.exec_python_code(
         "from pathlib import Path\n"
+        "import sys\n"
+        "assert 'matplotlib' not in sys.modules\n"
         "path = Path('./backend/chat_uploads/chart.png')\n"
         "path.parent.mkdir(parents=True, exist_ok=True)\n"
         "path.write_bytes(b'png')\n"
@@ -62,6 +64,37 @@ def test_exec_python_code_writes_generated_files_to_configured_upload_root(tmp_p
     assert generated[0].read_bytes() == b"png"
     assert generated[0].as_posix() in result
     assert not (tmp_path / "backend" / "chat_uploads" / "chart.png").exists()
+
+
+@pytest.mark.parametrize("font_family", [None, "SimHei", "DejaVu Sans"])
+def test_exec_python_code_renders_traditional_chinese_without_loading_a_font(
+    tmp_path, monkeypatch, font_family
+):
+    from backend import tools
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("MPLCONFIGDIR", str(tmp_path / "matplotlib"))
+    upload_root = tmp_path / "chat_uploads"
+    font_override = f"plt.rcParams['font.family'] = [{font_family!r}]\n" if font_family else ""
+    result = tools.exec_python_code(
+        "from __future__ import annotations\n"
+        "import warnings\n"
+        "from matplotlib import pyplot as plt\n"
+        "warnings.filterwarnings('error', message='Glyph .* missing from font')\n"
+        "plt.style.use('default')\n"
+        + font_override
+        + "plt.plot(['一月', '二月'], [3, 5], label='實際銷售量')\n"
+        "plt.title('禾聯冷暖變頻銷售預測')\n"
+        "plt.xlabel('月份')\n"
+        "plt.ylabel('銷售數量（台）')\n"
+        "plt.legend()\n"
+        "plt.tight_layout()\n"
+        "plt.savefig('./backend/chat_uploads/forecast.png')\n",
+        output_path=str(upload_root),
+    )
+
+    assert "Traceback" not in result, result
+    assert (upload_root / "forecast.png").read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
 
 
 @pytest.mark.parametrize(
