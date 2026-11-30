@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { createPinia, setActivePinia } from 'pinia'
+import { mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const { apiClient } = vi.hoisted(() => ({
@@ -16,6 +17,7 @@ const { apiClient } = vi.hoisted(() => ({
 vi.mock('../services/api', () => ({ default: apiClient }))
 
 import { useChatStore } from './chat'
+import ChatMessage from '../components/chat/ChatMessage.vue'
 
 const browserToken = () => `test.${btoa(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 3600 }))}.signature`
 
@@ -51,7 +53,7 @@ describe('chat store agent stream', () => {
     localStorage.setItem('auth_token', browserToken())
   })
 
-  it('applies fetch-streamed execution events to the pending assistant message', async () => {
+  it('applies streamed execution events and displays the generated chart on completion', async () => {
     apiClient.post.mockImplementation(async (url) => {
       if (url === '/conversations') {
         return { data: { id: 1, title: 'Streaming', created_at: 'now', updated_at: 'now' } }
@@ -68,7 +70,16 @@ describe('chat store agent stream', () => {
       event(11, 1, 'conversation_title', { conversation_title: 'Generated title' }),
       event(11, 2, 'thinking', { kind: 'stage', text: 'Checking data' }),
       event(11, 3, 'answer_delta', { delta: 'Streaming reply' }),
-      event(11, 4, 'done', { conversation_title: 'Generated title' })
+      event(11, 4, 'done', {
+        conversation_title: 'Generated title',
+        files: [{
+          id: 5,
+          file_name: '產品 銷售.png',
+          file_path: 'user_1/generated/產品 銷售.png',
+          mime_type: 'image/png',
+          size_bytes: 1024
+        }]
+      })
     ]))
 
     const store = useChatStore()
@@ -81,6 +92,12 @@ describe('chat store agent stream', () => {
     const assistant = store.currentMessages.find((item) => item.id === '11')
     expect(assistant.content).toBe('Streaming reply')
     expect(assistant.executionEvents.map((item) => item.type)).toEqual(['thinking'])
+    const reply = mount(ChatMessage, { props: { message: assistant } })
+    const chartUrl = '/chat_uploads/user_1/generated/' + encodeURIComponent('產品 銷售.png')
+    expect(reply.get('.inline-image').attributes('src')).toBe(chartUrl)
+    const download = reply.get('.inline-image-download')
+    expect(download.attributes('href')).toBe(chartUrl)
+    expect(download.attributes('download')).toBe('產品 銷售.png')
     expect(store.conversations.find((item) => item.id === '1')?.title).toBe('Generated title')
     expect(globalThis.fetch).toHaveBeenCalledWith(
       '/api/messages/11/stream?after_sequence=0',

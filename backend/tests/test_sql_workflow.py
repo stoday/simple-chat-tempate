@@ -574,7 +574,11 @@ def test_ollama_sql_stages_set_enough_context_for_the_schema(monkeypatch):
     assert build_agent.call_args.kwargs["model"] is model.model_copy.return_value
 
 
-def test_database_query_tool_wraps_the_staged_workflow(monkeypatch):
+@pytest.mark.parametrize(
+    ("question", "draw_chart"),
+    [("查詢產品", False), ("查詢產品並畫成長條圖", True), ("查詢產品，不用畫圖", False)],
+)
+def test_database_query_tool_wraps_the_staged_workflow(monkeypatch, question, draw_chart):
     import backend.tools as tools
 
     class FakeConnection:
@@ -606,11 +610,12 @@ def test_database_query_tool_wraps_the_staged_workflow(monkeypatch):
     monkeypatch.setattr(tools, "_build_sql_stage_agent", fake_stage_agent)
     monkeypatch.setattr(tools, "execute_sql_query", lambda sql: {"ok": True, "result_markdown": "ok"})
 
-    result = json.loads(tools.database_query_function("查詢產品"))
+    result = json.loads(tools.database_query_function(question))
 
     assert result["ok"] is True
     assert result["plan"]["metric"] == "COUNT_DISTINCT(smdob_docno)"
     assert result["repair_attempts"] == 0
+    assert ("exec_python_code" in result.get("instruction", "")) is draw_chart
     assert len(stage_prompts) == 2
     assert "[HERAN].[dbo]" in stage_prompts[1]
     assert "TOP" in stage_prompts[1]

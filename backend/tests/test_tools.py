@@ -69,6 +69,8 @@ def test_exec_python_code_writes_generated_files_to_configured_upload_root(tmp_p
     [
         ("以2024年12月份來看，哪個產品的銷售額最高？", "2024-12-01", "2025-01-01"),
         ("請問哪個商品賣得最好？2025年2月", "2025-02-01", "2025-03-01"),
+        ("哪個銷路最好？從 2025 年 11 月份來看，請畫成長條圖", "2025-11-01", "2025-12-01"),
+        ("哪個銷路最好？2025年11月，幫我畫圖", "2025-11-01", "2025-12-01"),
     ],
 )
 def test_monthly_product_sales_uses_complete_calendar_month(question, start, end):
@@ -86,6 +88,7 @@ def test_monthly_product_sales_uses_complete_calendar_month(question, start, end
     [
         "哪個銷路最好？",
         "2025年11月哪個通路銷售額最高？",
+        "2025年11月哪個通路銷售額最高？請畫成長條圖。",
         "哪個銷路最好？從2025年11月份來看，僅限台北門市。",
         "哪個產品銷售量最高？2025年11月",
         "哪個銷路最好？從2025年11月起",

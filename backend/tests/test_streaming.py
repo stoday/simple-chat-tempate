@@ -431,3 +431,81 @@ def test_monthly_product_sales_uses_original_chat_question(client, monkeypatch):
     assert len(executed_sql) == 1
     assert "SUM(d.smdob_005)" in executed_sql[0]
     assert "smpta" not in executed_sql[0].lower()
+
+
+def test_sql_chart_is_attached_to_the_live_reply_and_history(client, monkeypatch, tmp_path):
+    from backend import main, tools
+    from .test_sql_workflow import valid_plan, valid_sql
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("MPLCONFIGDIR", str(tmp_path / "matplotlib"))
+    result_table = "| product | sales |\n| --- | ---: |\n| A | 20 |\n| B | 10 |"
+    queries = []
+
+    def stage_agent(_cfg, prompt):
+        return lambda **_: json.dumps(valid_plan()) if "Query Plan stage" in prompt else valid_sql()
+
+    def execute_sql(sql):
+        queries.append(sql)
+        return {"ok": True, "result_markdown": result_table}
+
+    class ChartAgent:
+        def __call__(self, *, question, include_thinking):
+            assert "畫成長條圖" in question
+            result = json.loads(tools.database_query_tool.invoke({"question": "查產品銷售排行"}))
+            assert result["result_markdown"] == result_table
+            rows = [row.split("|")[1:3] for row in result["result_markdown"].splitlines()[2:]]
+            labels = [label.strip() for label, amount in rows]
+            amounts = [int(amount) for label, amount in rows]
+            output = tools.exec_python_tool.invoke({
+                "code": (
+                    "import os\n"
+                    "from matplotlib import pyplot as plt, font_manager as fm\n"
+                    "font = os.environ['HERANCHAT_CHART_FONT']\n"
+                    "assert font.endswith('TaipeiSansTCBeta-Regular.ttf')\n"
+                    "fm.fontManager.addfont(font)\n"
+                    "plt.rcParams['font.family'] = fm.FontProperties(fname=font).get_name()\n"
+                    f"plt.bar({labels!r}, {amounts!r})\n"
+                    "plt.title('產品銷售')\n"
+                    "plt.ylabel('銷售金額')\n"
+                    "plt.savefig('./backend/chat_uploads/產品 銷售.png')\n"
+                ),
+            })
+            assert "Traceback" not in output, output
+            assert "Glyph" not in output, output
+            yield {"type": "tool", "data": {"name": "exec_python_code", "id": "plot", "content": output}}
+            yield {"type": "answer", "data": "產品 A 的銷售額最高。"}
+
+    monkeypatch.setattr(main, "get_agent", lambda **_: ChartAgent())
+    monkeypatch.setattr(tools, "_build_sql_stage_agent", stage_agent)
+    monkeypatch.setattr(tools, "execute_sql_query", execute_sql)
+
+    _, _, _, token = bootstrap_admin_and_user(client)
+    conversation_id = create_conversation(client, token, "產品銷售")
+    headers = auth_header(token)
+    created = client.post(
+        "/api/messages",
+        data={"content": "查產品銷售排行並畫成長條圖", "conversation_id": str(conversation_id)},
+        headers=headers,
+    )
+    assert created.status_code == 200, created.text
+    message_id = created.json()["reply"]["id"]
+    streamed = client.get(f"/api/messages/{message_id}/stream", headers=headers)
+    assert streamed.status_code == 200, streamed.text
+    terminal = _parse_sse(streamed.text)[-1]["data"]
+    assert terminal["type"] == "done"
+    assert len(queries) == 1
+    assert list(main.UPLOAD_ROOT.rglob("*.png"))
+    files = terminal["payload"].get("files", [])
+    assert len(files) == 1
+    chart = files[0]
+    assert chart["file_name"] == "產品 銷售.png"
+    assert chart["mime_type"] == "image/png"
+
+    final = _wait_for_public_status(client, token, conversation_id, message_id, "completed")
+    assert final["files"] == files
+    assert "產品 A 的銷售額最高。" in final["content"]
+    image = client.get(f"/chat_uploads/{chart['file_path']}")
+    assert image.status_code == 200
+    assert image.headers["content-type"] == "image/png"
+    assert image.content.startswith(b"\x89PNG\r\n\x1a\n")

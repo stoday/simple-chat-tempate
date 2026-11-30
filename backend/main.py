@@ -2,7 +2,7 @@ import asyncio
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeoutError
 import json
 import re
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 import multiprocessing
 import queue as py_queue
 import traceback
@@ -46,6 +46,7 @@ from akasha.helper import call_model, handle_embeddings, handle_model
 from .tools import (
     clear_agent_cache,
     get_agent,
+    python_reply_output_dir,
     reset_sql_workflow_progress_sink,
     set_sql_workflow_progress_sink,
     sql_workflow_user_question,
@@ -376,6 +377,7 @@ class AssistantGeneratedFile:
     text: Optional[str] = None
     mime_type: Optional[str] = None
     source_path: Optional[str] = None
+    keep_source: bool = False
 
 
 class MessageResponse(BaseModel):
@@ -1085,13 +1087,16 @@ def persist_assistant_files(
     for generated_file in generated_files:
         raw_name = generated_file.file_name or "assistant_file"
         safe_name = Path(raw_name).name
-        unique_name = make_unique_name(safe_name)
-        dest_path = dest_dir / unique_name
+        dest_path = dest_dir / make_unique_name(safe_name)
         if generated_file.source_path:
             source_path = Path(generated_file.source_path)
             if not source_path.is_absolute():
                 source_path = UPLOAD_ROOT / source_path
-            dest_path.write_bytes(source_path.read_bytes())
+            if generated_file.keep_source and source_path.resolve().is_relative_to(dest_dir.resolve()):
+                # Python outputs already have a unique, conversation-owned URL.
+                dest_path = source_path
+            else:
+                dest_path.write_bytes(source_path.read_bytes())
         else:
             payload: bytes
             if generated_file.content is not None:
@@ -1119,6 +1124,13 @@ def persist_assistant_files(
 
 HISTORY_ROUND_LIMIT = 10
 HISTORY_MESSAGE_LIMIT = HISTORY_ROUND_LIMIT * 2
+INLINE_IMAGE_TYPES = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+}
 
 
 def build_reply(
@@ -1158,10 +1170,11 @@ def build_reply(
         history_lines.append(f"{speaker}: {content_text}")
     history_block = "\n".join(history_lines)
     user_upload_dir = None
+    reply_output_dir = None
     if owner_user_id is not None:
         upload_dir_path = ensure_user_upload_dir(owner_user_id, owner_display_name)
-        user_upload_dir = upload_dir_path.resolve().as_posix()
-        # user_upload_dir = (Path("backend") / upload_dir_path.relative_to(BASE_DIR)).as_posix()
+        user_upload_dir = upload_dir_path.resolve()
+        reply_output_dir = user_upload_dir / f"generated_{uuid4().hex}"
     display_name = owner_display_name or "未提供"
     role = "未提供"
     if owner_user_id is not None:
@@ -1208,7 +1221,8 @@ def build_reply(
 - 現在時間：{datetime.now():%Y年%m月%d日 %H:%M}
 - 你是一個 Gemma4-26B 的大語言模型所建構的應用服務系統，可以使用多種工具與參考資料來回答使用者的問題。
 - 當前使用者：id={owner_user_id}, name={display_name}, role={role}
-- 對話上傳目錄：{user_upload_dir} (若執行 Python 產生的檔案，PDF、Word、圖片等請放在此目錄。程式檔或是指令檔請勿放在此目錄)
+- 對話上傳目錄：{user_upload_dir.as_posix() if user_upload_dir else "未提供"}
+- 用 exec_python_code 產出檔案時，請存到 `./backend/chat_uploads/檔名`。工具會代入本次回覆的輸出目錄，程式檔或指令檔請勿放在此目錄。
 - 如果回答問題的中間有使用到 Python 程式碼或是 SQL 指令，請將 Python 程式碼或 SQL 指令直接至於回覆的最下方，說明回答問題的時候有使用到這些程式或指令，方便使用者了解或除錯。Python 程式碼顯示時請用 ```python ... ``` 包起來，SQL 指令則請用 ```sql ... ``` 包起來，以便系統進行語法高亮顯示。
 
 # 上傳檔案資訊 (可用於 upload_file_qa_tool)
@@ -1224,25 +1238,26 @@ def build_reply(
     
     print("start akasha")
     print(prompt)
-    # 這裡支援串流輸出
     agent = get_agent(stream=True)
-    result = agent(question=prompt, include_thinking=True)
-    print("end akasha")
+    output_token = python_reply_output_dir.set(reply_output_dir)
+    try:
+        result = agent(question=prompt, include_thinking=True)
+        print("end akasha")
 
-    # 如果 result 是產生器，我們需要一個個丟出去
-    full_text = ""
-    seen_tool_calls: set[str] = set()
-    if not isinstance(result, str) and hasattr(result, "__iter__"):
-        for chunk in result:
-            # 將每個小塊丟回 Queue，標記為 "token"
-            for event_type, payload in translate_agent_event(chunk, seen_tool_calls):
-                result_queue.put(("event", (event_type, payload)))
-                if event_type == "answer_delta":
-                    full_text += payload["delta"]
-        response_text = full_text
-    else:
-        response_text = str(result)
-        result_queue.put(("event", ("answer_delta", {"delta": response_text})))
+        if not isinstance(result, str) and hasattr(result, "__iter__"):
+            full_text = ""
+            seen_tool_calls: set[str] = set()
+            for chunk in result:
+                for event_type, payload in translate_agent_event(chunk, seen_tool_calls):
+                    result_queue.put(("event", (event_type, payload)))
+                    if event_type == "answer_delta":
+                        full_text += payload["delta"]
+            response_text = full_text
+        else:
+            response_text = str(result)
+            result_queue.put(("event", ("answer_delta", {"delta": response_text})))
+    finally:
+        python_reply_output_dir.reset(output_token)
 
     # 後續處理 (JSON 解析等)
     try:
@@ -1320,7 +1335,18 @@ def build_reply(
     # lines.append(DOWNLOAD_LINKS_PLACEHOLDER)
     # return "\n".join(lines), generated_files
     
-    return normalized_text
+    generated_images = []
+    if reply_output_dir is not None:
+        for path in sorted(reply_output_dir.rglob("*")):
+            mime_type = INLINE_IMAGE_TYPES.get(path.suffix.lower())
+            if mime_type and path.is_file() and path.resolve().is_relative_to(reply_output_dir):
+                generated_images.append(AssistantGeneratedFile(
+                    file_name=path.name,
+                    mime_type=mime_type,
+                    source_path=path.relative_to(UPLOAD_ROOT.resolve()).as_posix(),
+                    keep_source=True,
+                ))
+    return (normalized_text, generated_images) if generated_images else normalized_text
 
 
 # def build_reply(
@@ -1469,20 +1495,19 @@ async def run_assistant_reply(
                 reply_text, generated_files = reply_payload
             else:
                 reply_text, generated_files = reply_payload, []
-            saved_files = persist_assistant_files(conn, message_id, owner_user_id, owner_display_name, generated_files)
-            final_text = reply_text
-            if saved_files:
-                link_lines = [f"- /chat_uploads/{file.file_path}" for file in saved_files]
-                if DOWNLOAD_LINKS_PLACEHOLDER in final_text:
-                    final_text = final_text.replace(DOWNLOAD_LINKS_PLACEHOLDER, "\n".join(link_lines))
-                else:
-                    final_text = f"{final_text}\n下載連結:\n" + "\n".join(link_lines)
-            else:
-                final_text = final_text.replace(f"\n{DOWNLOAD_LINKS_PLACEHOLDER}", "")
-            final_text = _fix_missing_upload_links(final_text)
-            
             for attempt in range(3):
                 try:
+                    saved_files = persist_assistant_files(conn, message_id, owner_user_id, owner_display_name, generated_files)
+                    final_text = reply_text
+                    if saved_files:
+                        link_lines = [f"- /chat_uploads/{quote(file.file_path)}" for file in saved_files]
+                        if DOWNLOAD_LINKS_PLACEHOLDER in final_text:
+                            final_text = final_text.replace(DOWNLOAD_LINKS_PLACEHOLDER, "\n".join(link_lines))
+                        else:
+                            final_text = f"{final_text}\n下載連結:\n" + "\n".join(link_lines)
+                    else:
+                        final_text = final_text.replace(f"\n{DOWNLOAD_LINKS_PLACEHOLDER}", "")
+                    final_text = _fix_missing_upload_links(final_text)
                     transition = conn.execute(
                         """
                         UPDATE message
@@ -1501,6 +1526,8 @@ async def run_assistant_reply(
                     done_payload = {
                         "conversation_title": title_row["title"]
                     } if title_row and title_row["title"] else {}
+                    if saved_files:
+                        done_payload["files"] = [file.model_dump() for file in saved_files]
                     done_event = append_event(conn, message_id, "done", done_payload)
                     conn.execute("UPDATE conversation SET updated_at = datetime('now') WHERE id = ?", (conversation_id,))
                     conn.commit()
@@ -1509,6 +1536,7 @@ async def run_assistant_reply(
                 except sqlite3.OperationalError as exc:
                     if "locked" not in str(exc).lower() or attempt == 2:
                         raise
+                    conn.rollback()
                     await asyncio.sleep(0.2 * (attempt + 1))
         finally:
             conn.close()

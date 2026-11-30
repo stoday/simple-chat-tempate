@@ -15,6 +15,7 @@ import sys
 from pathlib import Path
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, List
+from uuid import uuid4
 import rich
 import traceback
 from .database import get_connection, load_llm_config
@@ -24,6 +25,9 @@ from .sql_workflow import run_sql_workflow
 
 sql_workflow_user_question: ContextVar[str | None] = ContextVar(
     "sql_workflow_user_question", default=None
+)
+python_reply_output_dir: ContextVar[Path | None] = ContextVar(
+    "python_reply_output_dir", default=None
 )
 _sql_workflow_progress_sink: ContextVar[Any] = ContextVar(
     "sql_workflow_progress_sink", default=None
@@ -489,10 +493,22 @@ _PRODUCT_SALES_RANKING = re.compile(
     r"(?:請問)?(?:禾聯)?哪(?:一)?個(?:產品|商品)?的?"
     r"(?:銷路最(?:好|佳)|銷售(?:額|金額|表現)?最(?:好|佳|高)|賣得?最好|最暢銷)"
 )
+_CHART_SUFFIX = re.compile(
+    r"[，,。！？!?；;\s]*(?:並(?:且)?|再|然後)?\s*(?:請|幫我)?\s*"
+    r"(?:畫(?:成)?|繪製|做成|用|以)\s*(?:一張)?\s*"
+    r"(?:長條圖|柱狀圖|折線圖|曲線圖|圓餅圖|圖表|圖)"
+    r"(?:呈現|顯示|表示)?[。！？!?\s]*$"
+)
+_CHART_REQUEST = re.compile(
+    r"(?P<negated>不用|不要|不必|不需要|不想|無須|無需)?\s*(?:再\s*)?"
+    r"(?:畫(?:圖|成|出)|繪(?:圖|製)|(?:用|以|做成|產生)(?:一張)?\s*"
+    r"(?:長條圖|柱狀圖|折線圖|曲線圖|圓餅圖|圖表))"
+)
 
 
 def _monthly_product_sales_query(question: str) -> tuple[dict[str, Any], str] | None:
     """Recognise a standalone product revenue ranking for one calendar month."""
+    question = _CHART_SUFFIX.sub("", question)
     compact = re.sub(r"[\s，。！？,.!?]+", "", question)
     month_match = _SALES_MONTH.search(compact)
     if month_match is None:
@@ -745,16 +761,21 @@ Output only the corrected SQL query, without a description of the changes.
             ensure_ascii=False,
         )
 
-    return json.dumps(
-        {
-            "ok": True,
-            "plan": result.plan,
-            "sql": result.sql,
-            "repair_attempts": result.repair_attempts,
-            **dict(result.execution),
-        },
-        ensure_ascii=False,
-    )
+    payload = {
+        "ok": True,
+        "plan": result.plan,
+        "sql": result.sql,
+        "repair_attempts": result.repair_attempts,
+        **dict(result.execution),
+    }
+    chart_request = _CHART_REQUEST.search(original_question)
+    if payload["ok"] and payload.get("result_markdown") and chart_request and not chart_request["negated"]:
+        payload["instruction"] = (
+            "資料已查詢成功。若 result_markdown 有資料列，接下來請用這些實際資料呼叫 exec_python_code 產出 PNG。"
+            "若沒有資料列，請直接說明。"
+            "相同資料已取得，請勿再次呼叫 database_query_workflow_tool。"
+        )
+    return json.dumps(payload, ensure_ascii=False)
 
 
 database_query_tool = akasha.create_tool(
@@ -776,14 +797,17 @@ database_query_tool = akasha.create_tool(
 import ast
 
 # 定義一個工具來執行 Python 代碼 (Subprocess 穩定版)
-def exec_python_code(code, output_path: str | None = None):
+def exec_python_code(code: str, output_path: str | None = None):
     rich.print("Executing exec_python_code tool (subprocess mode)...")
     
     # 1. 確保目錄存在
+    reply_output = python_reply_output_dir.get()
     configured_output_path = output_path or os.environ.get(
         "CHAT_UPLOAD_ROOT",
         str(Path(__file__).resolve().parent / "chat_uploads"),
     )
+    if reply_output is not None:
+        configured_output_path = reply_output / uuid4().hex
     output_dir = Path(configured_output_path).expanduser().resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
     
@@ -792,7 +816,7 @@ def exec_python_code(code, output_path: str | None = None):
     
     # 2. 準備腳本檔案
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    script_file = codegen_dir / f"script_{timestamp}.py"
+    script_file = codegen_dir / f"script_{timestamp}_{uuid4().hex[:8]}.py"
     
     # 3. 寫入程式碼（具備強大的自動解轉義邏輯）
     try:
@@ -801,8 +825,8 @@ def exec_python_code(code, output_path: str | None = None):
             # Generated code historically used ./backend/chat_uploads. Rewrite
             # it to the same root exposed by the /chat_uploads static mount.
             fixed_code = re.sub(
-                r"(?<![\w])(?:\.[/\\])?backend[/\\]+chat_uploads",
-                output_dir.as_posix(),
+                r"(?<![\w/\\])(?:\.[/\\])?backend[/\\]+chat_uploads(?=[/\\])",
+                lambda _: output_dir.as_posix(),
                 fixed_code,
             )
             # 針對 LLM 可能產生的雙重或多重轉義進行循環修復
@@ -835,6 +859,9 @@ def exec_python_code(code, output_path: str | None = None):
         # 設定環境變數確保輸出為 UTF-8
         env = os.environ.copy()
         env["PYTHONIOENCODING"] = "utf-8"
+        env.setdefault("MPLBACKEND", "Agg")
+        env["HERANCHAT_CHART_FONT"] = str(Path(__file__).resolve().parents[1] / "TaipeiSansTCBeta-Regular.ttf")
+        env["CHAT_UPLOAD_ROOT"] = str(output_dir)
         
         proc_result = subprocess.run(
             [sys.executable, str(script_file)],
@@ -853,7 +880,19 @@ def exec_python_code(code, output_path: str | None = None):
         final_output_lines = [f"--- 執行輸出 ---", stdout]
         if stderr:
             final_output_lines.extend(["--- 錯誤訊息 ---", stderr])
-            
+
+        if reply_output is not None:
+            # Each call has its own directory, so files can be discovered even
+            # when the generated script does not print a path.
+            files = sorted(
+                path for path in output_dir.rglob("*")
+                if path.is_file() and path.resolve().is_relative_to(output_dir)
+            )
+            if files:
+                final_output_lines.append("\n--- 生成檔案路徑 ---")
+                final_output_lines.extend(path.as_posix() for path in files)
+            return "\n".join(final_output_lines)
+
         # 尋找輸出中提到的路徑或 file_path
         potential_paths = re.findall(r"(?:file_path|path)[\s:=]+['\"]?([a-zA-Z0-9\._\-\/\\:]+)['\"]?", stdout, re.I)
         updated_files = []
@@ -898,12 +937,15 @@ exec_python_tool = akasha.create_tool(
     
     # 執行環境規範
     1) **寫作指南**：請像撰寫標準 .py 檔案一樣編寫程式碼。可以自由使用多行字串 `\"\"\"...\"\"\"`。
-    2) **存檔路徑**：產出的檔案請固定存放在 `./backend/chat_uploads/`。
+    2) **存檔路徑**：請省略 output_path，將產出的檔案存放在 `./backend/chat_uploads/`；系統會代入實際目錄。
     3) **結果回傳**：
        - 請務必將最終計算結果透過 `print()` 輸出到螢幕。
        - 若產生了檔案，請 `print(f'file_path: {path}')` 以便追蹤並提供下載。
     4) **繪圖規范**：
-       - 使用 matplotlib 繪圖，並務必透過 `fm.FontProperties(fname='TaipeiSansTCBeta-Regular.ttf')` 設定中文字體。
+       - 使用 matplotlib 的 `savefig` 將圖片儲存為 PNG。成功產出的圖片會自動附於回覆。
+       - 繁體中文請用 `font_path = os.environ["HERANCHAT_CHART_FONT"]` 取得 TaipeiSansTCBeta-Regular.ttf。
+         先用 `fm.fontManager.addfont(font_path)` 載入字型，再用
+         `plt.rcParams["font.family"] = fm.FontProperties(fname=font_path).get_name()` 套用到圖名、座標軸、刻度和圖例。
     5) **常用函式庫**：提供 pandas, matplotlib, numpy, statsmodels, openpyxl 等。
     
     # 限制
@@ -1047,11 +1089,17 @@ chain_of_thought_tool = akasha.create_tool(
 _CHAT_ROUTING_PROMPT = (
     "先根據使用者需要的資訊選擇工具。查禾聯 ERP 的實際數據、彙總或報表時，"
     "直接使用 database_query_workflow_tool。這個工具已內建資料表與欄位定義，"
-    "可以用使用者原問句完成查詢。內部銷售問題未寫公司名時，預設指禾聯。"
+    "可以用使用者原問句完成查詢。同一批資料查詢成功一次即可。"
+    "內部銷售問題未寫公司名時，預設指禾聯。"
     "get_db_table_content 專用於資料表用途、欄位名稱及型別這類結構問題。"
     "問公司文件、規章或作業流程時，使用可用的公司文件工具。"
     "可以直接回答的一般知識、說明或寫作問題直接回答。"
     "後三類無須呼叫資料庫查詢工具。"
+    "使用者明確要求畫圖、繪圖或以圖表呈現時，按以下順序執行："
+    "需要禾聯資料時先查詢一次，保留原有期間、指標和範圍。收到 ok=true 與 result_markdown 後，"
+    "下一個工具必須是 exec_python_code，傳入 Python 程式碼字串 code，使用 result_markdown 的實際資料產出 PNG。"
+    "若已有使用者指定的數據，可直接從繪圖開始。圖檔由系統附上，繪圖成功後直接回覆。"
+    "若查詢失敗或資料為空，請如實說明。"
 )
 
 

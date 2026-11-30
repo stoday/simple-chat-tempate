@@ -13,7 +13,8 @@ const getUploadBase = () => '/chat_uploads'
 
 const buildUploadUrl = (relativePath) => {
   if (!relativePath) return null
-  return `${getUploadBase()}/${relativePath}`.replace(/([^:]\/)\/+/g, '$1')
+  const encodedPath = relativePath.split('/').map(encodeURIComponent).join('/')
+  return `${getUploadBase()}/${encodedPath}`.replace(/([^:]\/)\/+/g, '$1')
 }
 
 const formatFileFromApi = (file) => ({
@@ -553,8 +554,13 @@ export const useChatStore = defineStore('chat', () => {
             if (event.type === 'conversation_title' && event.payload?.conversation_title) {
               updateConversationTitle(conversationId, event.payload.conversation_title)
             }
-            if (event.type === 'done' && event.payload?.conversation_title) {
-              updateConversationTitle(conversationId, event.payload.conversation_title)
+            if (event.type === 'done') {
+              if (event.payload?.conversation_title) {
+                updateConversationTitle(conversationId, event.payload.conversation_title)
+              }
+              if (Array.isArray(event.payload?.files)) {
+                liveBucket[index].files = event.payload.files.map(formatFileFromApi)
+              }
             }
             if (liveBucket[index].streamTerminal) return
           }

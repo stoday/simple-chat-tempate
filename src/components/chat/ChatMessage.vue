@@ -234,6 +234,10 @@ const imageUrls = computed(() => {
 
 const getFileName = (url) => {
   if (!url) return 'image'
+  const attachment = props.message.files?.find((file) =>
+    normalizeUploadUrl(file.url || file.file_path) === url
+  )
+  if (attachment?.name) return attachment.name
   const cleaned = url.split('?')[0].split('#')[0]
   const parts = cleaned.split('/')
   return parts[parts.length - 1] || 'image'
