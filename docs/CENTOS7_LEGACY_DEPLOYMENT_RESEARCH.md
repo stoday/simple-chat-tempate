@@ -1,5 +1,9 @@
 # CentOS 7.9 Legacy GPU 部署相容性研究
 
+> 索引更新 2026-12-21 14:15（台北時間）｜整理基準 HeranChat **v1.9.3**（`3f5998b`）
+>
+> 歷史研究。相容性與套件版本沿用原研究日期。實際操作見[部署指南](CENTOS_GPU_DOCKER_DEPLOYMENT.md)，升級前先看[索引遷移](CHROMADB_MIGRATION.md)。
+
 > 研究日期：2026-09-10  
 > 適用範圍：全新 CentOS Linux 7.9.2009、Linux 3.10、x86_64，部署本 repo 的 Docker Compose 應用、獨立 Ollama 容器及 NVIDIA GPU。  
 > 性質：依第一方文件與 repo 靜態檢查得出的 legacy 可行性評估，不等同於已在一台全新 CentOS 7 主機完成端到端驗證。

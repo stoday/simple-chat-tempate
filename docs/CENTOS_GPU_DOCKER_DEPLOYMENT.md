@@ -1,7 +1,10 @@
 # HeranChat 遠端 GPU 主機環境安裝指南
 
-- 文件核對日期：2026-09-10
-- 適用程式版本：Git commit `bb7f547`
+> 文件更新 2026-12-21 14:15（台北時間）｜適用版本 HeranChat **v1.9.3**（`3f5998b`）
+
+本次核對專案程式與容器配置。外部套件及舊系統相容性資料沿用 2026-09-10 研究，部署前須依目標機驗證。
+
+**既有站點**請先判斷是否需[首次搬移向量索引](CHROMADB_MIGRATION.md)。新主機要保留舊資料時，使用[搬遷與還原流程](MIGRATION_GUIDE.md)，不要先初始化空白站點。
 - 目標：在 RHEL/CentOS 系 Linux 主機，以 Docker、NVIDIA GPU 與 Ollama 部署 HeranChat
 
 ## 1. 安裝目標與完成條件
@@ -13,7 +16,7 @@
 3. 使用 GPU、具持久 model volume 的 Ollama container。
 4. 已下載並實際推論成功的 `gemma4:26b`。
 5. 固定 Git tag/commit、由 Compose 管理的 HeranChat frontend/backend。
-6. 持久化 SQLite、chat uploads、RAG files 與可寫入的 Knowledge prompt mount。
+6. 持久化 SQLite、chat uploads、RAG files、ChromaDB 與可寫入的 Knowledge prompt mount。
 7. 可選的 Cloudflare Tunnel、備份、還原與 rollback 流程。
 
 部署完成不能只以 container 顯示 `Up` 判定。至少要通過 host GPU、container GPU、Ollama API、frontend HTTP、backend API、ODBC、資料持久化與重開機後恢復等驗收。
@@ -365,6 +368,8 @@ git check-ignore -v .env
 
 ### 5.8 檢查專案設定並建置
 
+以下用於全新部署。舊主機請先看第 8 節。
+
 ```bash
 cd /opt/heranchat
 
@@ -432,6 +437,12 @@ LLM model: ollama:http://host.docker.internal:11434@gemma4:26b
 
 ### 5.10 驗證資料持久化與 prompt mount
 
+先驗證向量目錄連結。新站尚未索引時可為空。
+
+```bash
+sudo docker compose exec backend sh -ec 'test /app/chromadb -ef /app/data/chromadb && du -sh /app/data/chromadb'
+```
+
 ```bash
 sudo docker inspect simplechat-backend \
   --format '{{range .Mounts}}{{println .Type .Name .Source "->" .Destination "rw=" .RW}}{{end}}'
@@ -450,7 +461,7 @@ sudo docker compose exec backend \
 docker compose down -v
 ```
 
-`-v` 會刪除保存 SQLite、uploads 與 RAG files 的 named volume。
+`-v` 會刪除保存 SQLite、uploads、RAG files 與 ChromaDB 的 named volume。
 
 ## 6. Cloudflare Tunnel（選用）
 
@@ -519,25 +530,9 @@ unset BACKUP_STAMP
 
 ### 7.2 整個 app data volume
 
-新版包含 ChromaDB。備份整個 volume 前先暫停寫入並用 `sudo docker compose stop backend` 停止後端，完成後用 `sudo docker compose start backend` 恢復。第 7.1 節的 SQLite 單檔備份不含向量索引。
+使用[跨主機搬遷第 2 步](MIGRATION_GUIDE.md#2-停寫與備份)的同一組指令，取得主機上的 `data.tgz` 與 `SHA256SUMS`。在需要 sudo 的主機請為每個 Docker 指令加上 sudo。事前暫停寫入並確認資料卷來源。v1.9.3 的整卷備份包含 ChromaDB。舊版仍須[另行遷移容器內索引](CHROMADB_MIGRATION.md)。第 7.1 節的 SQLite 單檔備份不含索引或檔案。
 
-```bash
-cd /opt/heranchat
-mkdir -p backups
-BACKUP_STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
-DATA_VOLUME="$(sudo docker inspect simplechat-backend --format '{{range .Mounts}}{{if eq .Destination "/app/data"}}{{.Name}}{{end}}{{end}}')"
-test -n "$DATA_VOLUME"
-
-sudo docker run --rm \
-  -v "${DATA_VOLUME}:/data:ro" \
-  -v "$PWD/backups:/backup" \
-  -e BACKUP_STAMP="$BACKUP_STAMP" \
-  alpine sh -c 'tar -C /data -czf "/backup/simplechat-data-${BACKUP_STAMP}.tgz" .'
-
-unset DATA_VOLUME
-sha256sum "backups/simplechat-data-${BACKUP_STAMP}.tgz"
-unset BACKUP_STAMP
-```
+只做例行備份或準備在原機升級時，確認壓縮檔可讀後，以 `sudo docker compose start backend` 恢復原容器。跨機切換期間保持來源站停寫。還原步驟見[搬遷指南第 3、4 步](MIGRATION_GUIDE.md#3-在新主機還原到空卷)。
 
 另行備份 `ollama` volume 或至少保存模型名稱與 digest；大型模型可以選擇重拉，但要把下載時間與 registry 可用性納入復原時間目標。
 
@@ -549,18 +544,9 @@ unset BACKUP_STAMP
 
 ### 更新
 
-```bash
-cd /opt/heranchat
-git fetch --tags origin
-git checkout <NEW_VERIFIED_TAG_OR_COMMIT>
-sudo docker compose config --quiet
-sudo docker compose build --pull
-sudo docker compose up -d --force-recreate
-sudo docker compose ps
-sudo docker compose logs --tail 100 backend frontend
-```
+先完成第 7 節備份並記錄原版本和映像 ID。下列 `--pull` 適用一般連網新系統，CentOS 7 請遵循第 12 節的鎖版流程。
 
-更新前先完成備份並記錄：
+可在更新前後各執行一次，留存版本差異。
 
 ```bash
 git rev-parse HEAD
@@ -568,11 +554,24 @@ sudo docker inspect simplechat-backend --format '{{.Config.Image}} {{.Image}} {{
 sudo docker inspect simplechat-frontend --format '{{.Config.Image}} {{.Image}} {{.Created}}'
 ```
 
+```bash
+cd /opt/heranchat
+git fetch --tags origin
+git checkout --detach "${NEW_VERIFIED_TAG_OR_COMMIT:?請先設定已驗證的目標版本}"
+sudo docker compose config --quiet
+sudo docker compose build --pull
+sudo docker compose up -d --force-recreate
+sudo docker compose ps
+sudo docker compose logs --tail 100 backend frontend
+```
+
 ### Rollback
+
+回退至 v1.9.2 或更早的映像時，舊版會讀取容器自己的 `/app/chromadb`。請先查看[索引回退說明](CHROMADB_MIGRATION.md)，不要直接套用以下步驟。
 
 ```bash
 cd /opt/heranchat
-git checkout <PREVIOUS_VERIFIED_TAG_OR_COMMIT>
+git checkout --detach "${PREVIOUS_VERIFIED_TAG_OR_COMMIT:?請先設定回退版本}"
 sudo docker compose build
 sudo docker compose up -d --force-recreate
 ```
@@ -612,7 +611,7 @@ sudo docker compose up -d --force-recreate
 - [ ] frontend、`/api/config`、`/docs` 都回 2xx。
 - [ ] backend 的 ODBC Driver 18 與 shared libraries 完整。
 - [ ] 從 Admin UI 做 LLM 與 MSSQL `SELECT 1` 測試成功。
-- [ ] `simplechat_data` 與 prompt bind mount 已檢查。
+- [ ] `simplechat_data`、ChromaDB 連結與 prompt bind mount 已檢查。以已索引文件驗證重建後的問答。
 - [ ] 已建立第一個 admin，且不是在公開未受控狀態下搶先註冊。
 - [ ] Cloudflare service 與公開 HTTPS endpoint 成功（若使用）。
 - [ ] 所有 secrets 都是這個部署環境專用的新值；曾外流的舊值已撤銷或 rotate。

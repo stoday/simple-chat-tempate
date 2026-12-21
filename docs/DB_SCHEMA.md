@@ -1,82 +1,70 @@
-# 📄 DB_SCHEMA：使用者（user）資料表
+# SQLite 與實體資料配置
 
-SimpleChat 後端目前以 SQLite 作為預設儲存，第一個完成的資料表是 `user`。此表用於儲存登入帳號、密碼（bcrypt 雜湊）、角色與顯示資料，搭配 JWT 取得/驗證存取權限。
+> 文件更新 2026-12-21 14:15（台北時間）｜適用版本 HeranChat **v1.9.3**（`3f5998b`）
 
-## 資料表結構
+[database.py](../backend/database.py) 的 `init_db` 建立八張表並啟用 WAL，另為舊有的 message、rag_file 和 llm_config 補欄位。`get_connection` 啟用 SQLite 外鍵。預設模型資料只在尚未建立時插入。
 
-| 欄位名稱        | 型別 / 約束                                   | 說明 |
-|-----------------|-----------------------------------------------|------|
-| `id`            | `INTEGER PRIMARY KEY AUTOINCREMENT`           | 使用者唯一識別碼（自動遞增） |
-| `email`         | `TEXT UNIQUE NOT NULL`                        | 登入帳號（Email），全域唯一；用於登入與通知 |
-| `password_hash` | `TEXT NOT NULL`                               | 以 bcrypt 演算法產生的密碼雜湊值，永遠不要儲存明碼 |
-| `role`          | `TEXT NOT NULL DEFAULT 'user'`                | 權限角色，可自訂（如 `admin`、`operator` 等），預設 `user`。當資料庫尚未有使用者時，第一位註冊者會自動被升為 `admin` |
-| `display_name`  | `TEXT`                                        | 顯示名稱，可用於 UI 上顯示暱稱 |
-| `created_at`    | `TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP`     | 建立時間（ISO8601 字串），由 SQLite 自動產生 |
-| `last_login_at` | `TEXT`                                        | 最近登入時間（ISO8601 字串），登入成功時由後端更新 |
+| 用途 | 本機預設 | Docker | 設定 |
+|---|---|---|---|
+| SQLite | `backend/simplechat.db` | `/app/data/simplechat.db` | `SIMPLECHAT_DB_PATH` |
+| 聊天附件 | `backend/chat_uploads/` | `/app/data/chat_uploads/` | `CHAT_UPLOAD_ROOT` |
+| RAG 原文 | `backend/rag_files/` | `/app/data/rag_files/` | `RAG_UPLOAD_ROOT` |
+| 向量索引 | 工作目錄的 `chromadb/` | `/app/data/chromadb/` | Dockerfile 建立符號連結 |
 
-> SQLite 以 `TEXT` 儲存時間，FastAPI 會傳回 ISO8601 格式並於登入時寫入 `datetime.utcnow().isoformat()`。
+## 資料表及欄位
 
-## 範例資料
+以下按新建 SQLite 的欄位順序列出。每張表的 `id` 為整數主鍵。升級過的資料庫欄位順序可能不同。
 
-| id | email              | password_hash                                 | role  | display_name | created_at                | last_login_at             |
-|----|--------------------|-----------------------------------------------|-------|--------------|---------------------------|---------------------------|
-| 1  | admin@example.com  | `$2b$12$91N8...`                              | admin | 系統管理員   | 2025-02-20T10:12:03.000Z | 2025-02-22T08:45:10.000Z |
-| 2  | user@example.com   | `$2b$12$uL7p...`                              | user  | Alice        | 2025-02-21T04:01:55.000Z | 2025-02-21T09:30:42.000Z |
+### `user`
 
-## 使用方式摘要
-1. 註冊/建立帳號時，後端以 bcrypt 將密碼轉成 `password_hash` 後寫入 `user` 表。
-2. 登入時，後端以 Email 查詢 `user` 表，使用 bcrypt 驗證密碼。
-3. 驗證成功後，產生 JWT `access_token` 回傳給前端；同時更新 `last_login_at`。
-4. 後續 API 透過 JWT 中的 `sub`（使用者 email 或 id）辨識使用者，進而關聯聊天記錄、檔案上傳紀錄等其餘表格。
+登入帳號、bcrypt 密碼雜湊、角色與最後登入時間。email 唯一。
 
-未來若需要增加欄位（例如多因素驗證、帳號狀態等），可在此檔案持續更新，並同步調整 `backend/database.py` 的建表 SQL。
+`id`、`email`、`password_hash`、`role`、`display_name`、`created_at`、`last_login_at`
 
----
+### `conversation`
 
-# 📄 DB_SCHEMA：messages / message_file（歷史對話與附件）
+一位使用者的對話標題及建立與更新時間。
 
-`messages` 表用來保存每位使用者的聊天紀錄；若該訊息包含檔案，會在 `message_file` 表建立對應紀錄。實際檔案則存放於 `chat_uploads/` 目錄（可用環境變數 `CHAT_UPLOAD_ROOT` 覆蓋），並以 `user_<使用者ID>/` 為子資料夾，以確保檔案隔離：
+`id`、`user_id`、`title`、`created_at`、`updated_at`
 
-```
-backend/
-├── chat_uploads/
-│   ├── user_1/
-│   │   └── 原始檔名_<8碼>.pdf
-│   └── user_2/
-│       └── 原始檔名_<8碼>.png
-└── ...
-```
+### `message`
 
-## messages 表
+使用者訊息與助理回答。sender_type 限 user、assistant。conversation_id 和 parent_message_id 由應用程式維護，沒有宣告外鍵。
 
-| 欄位名稱     | 型別 / 約束                                                     | 說明 |
-|--------------|-----------------------------------------------------------------|------|
-| `id`         | `INTEGER PRIMARY KEY AUTOINCREMENT`                             | 訊息唯一 ID |
-| `user_id`    | `INTEGER NOT NULL REFERENCES user(id) ON DELETE CASCADE`        | 訊息所屬使用者 |
-| `conversation_id` | `INTEGER NOT NULL`                                        | 所屬對話 |
-| `sender_type`| `TEXT NOT NULL CHECK(sender_type IN ('user','assistant'))`      | 訊息來源角色 |
-| `content`    | `TEXT NOT NULL`                                                 | 文字內容 |
-| `status`     | `TEXT NOT NULL DEFAULT 'completed'`                             | `pending/completed/cancelled`，用於記錄助手回覆是否仍在生成或已被中止 |
-| `parent_message_id` | `INTEGER`                                                | 助手訊息對應的使用者訊息 ID |
-| `stopped_at` | `TEXT`                                                          | 中止時間（若 `status='cancelled'`） |
-| `created_at` | `TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP`                       | 建立時間 |
+`id`、`user_id`、`sender_type`、`content`、`conversation_id`、`status`、`parent_message_id`、`stopped_at`、`created_at`
 
-## message_file 表
+### `message_file`
 
-| 欄位名稱     | 型別 / 約束                                                     | 說明 |
-|--------------|-----------------------------------------------------------------|------|
-| `id`         | `INTEGER PRIMARY KEY AUTOINCREMENT`                             | 附件唯一 ID |
-| `message_id` | `INTEGER NOT NULL REFERENCES message(id) ON DELETE CASCADE`     | 所屬訊息 |
-| `file_name`  | `TEXT NOT NULL`                                                 | 使用者上傳時的原始檔名 |
-| `file_path`  | `TEXT NOT NULL`                                                 | 儲存路徑（相對於 `chat_uploads/`） |
-| `mime_type`  | `TEXT`                                                          | 瀏覽器提供的 MIME Type |
-| `size_bytes` | `INTEGER`                                                       | 檔案大小（bytes） |
-| `created_at` | `TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP`                       | 建立時間 |
+附件名稱、相對路徑、格式與大小。實體檔案另存。
 
-## 操作流程
-1. 前端送出訊息時，呼叫 `POST /api/messages`，傳入 `content`、`sender_type` 及 `files`。
-2. 後端建立 `messages` 紀錄並將每個附件寫入 `chat_uploads/user_<id>/`，檔名以 `原始檔名_<8碼>` 命名，避免覆蓋。
-3. 將附件資訊寫入 `message_file`（包含原檔名、實際路徑、大小、MIME Type）。
-4. 透過 `GET /api/messages` 或 `GET /api/messages?user_id=...` 取得歷史記錄，會一併回傳附件清單。
+`id`、`message_id`、`file_name`、`file_path`、`mime_type`、`size_bytes`、`created_at`
 
-後續若要增加欄位（例如 conversation id、metadata JSON、軟刪除欄位等），請同步更新本文檔與 `database.py`。***
+### `message_event`
+
+每則訊息的事件序號、類型與 JSON。message_id 與 sequence 合併唯一，供 SSE 續傳。
+
+`id`、`message_id`、`sequence`、`event_type`、`payload_json`、`created_at`
+
+### `rag_file`
+
+共用文件、摘要、索引狀態、建立模型和錯誤。索引預設 pending。
+
+`id`、`file_name`、`file_path`、`mime_type`、`size_bytes`、`summary`、`summary_updated_at`、`summary_error`、`index_status`、`indexed_at`、`indexed_embedding_model`、`index_error`、`uploaded_by`、`created_at`
+
+### `mssql_config`
+
+單筆連線設定，id 固定為 1。可能含密碼，請限制備份存取。
+
+`id`、`server`、`database`、`username`、`password`、`use_trusted`、`updated_at`
+
+### `llm_config`
+
+單筆聊天與嵌入模型、溫度、token 上限及系統提示，id 固定為 1。
+
+`id`、`model_name`、`embedding_model`、`temperature`、`max_input_tokens`、`max_output_tokens`、`system_prompt`、`updated_at`
+
+## 刪除與備份
+
+刪除 user 會依外鍵級聯刪除其 conversation 和 message，rag_file 的 uploaded_by 改為 NULL。刪除 message 時相關 message_file 和 message_event 一併刪除。實體檔案由應用程式管理，SQL 外鍵不會清理磁碟檔案。
+
+`rag_file.index_status` 為 `indexed` 只記錄建索引狀態。需同時核對原始文件、模型與向量目錄。運行中的 SQLite 請用備份 API 取得一致快照。搬機需要[整卷備份](MIGRATION_GUIDE.md)與外部設定，不能只複製主資料庫。

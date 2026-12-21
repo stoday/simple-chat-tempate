@@ -1,131 +1,31 @@
-# 統一配置管理
+# 設定管理
 
-## 概述
+> 文件更新 2026-12-21 14:15（台北時間）｜適用版本 HeranChat **v1.9.3**（`3f5998b`）
 
-為了避免在多個檔案中重複設定 URL、port 等資訊，本專案使用 `config.toml` 作為**唯一的配置來源**。
+## 設定從哪裡載入
 
-所有 URL 和 port 設定都集中在 `config.toml` 的 `[server]` 區塊中。
+- [config.toml](../config.toml) 的 `branding`、`app`、`roles`、`uploads`、`theme` 和 `theme_presets` 經 `/api/config` 提供給前端。避免在這些欄位寫入密鑰。後端啟動時另讀取根目錄設定以決定 API 標題、版號與 CORS。`APP_CONFIG_PATH` 僅改變應用設定載入位置，無法一併覆蓋啟動階段的讀取。
+- `.env` 必須提供 `SECRET_KEY`。依供應商設定 API key。Google 搜尋使用 `GSEARCH_API_KEY` 或 `GOOGLE_API_KEY`，以及 `GOOGLE_CSE_ID`。更換 JWT 密鑰後使用者須重新登入。
+- SQLite 保存模型和 MSSQL 設定。管理員修改後分別測試聊天、embedding、資料庫連線。更換 embedding 模型後確認文件的 `indexed_embedding_model`，必要時重建索引。
+- [Compose](../docker-compose.yml) 以 `environment` 指定三個資料路徑，優先於 `env_file`。ChromaDB 經連結使用相同資料卷。詳見[資料配置](DB_SCHEMA.md)及[網域說明](DOMAIN_CONFIG.md)。
 
-## 配置檔案說明
+## 套用設定
 
-### `config.toml` - 主要配置檔（唯一來源）
+首次升級請先完成 [ChromaDB 遷移](CHROMADB_MIGRATION.md)。本機修改啟動設定後重啟 Uvicorn。Docker 的 `config.toml` 隨後端映像打包，`nginx.conf` 和前端程式隨前端映像打包，單靠 restart 不會取得新版檔案。
 
-```toml
-[server.local]
-frontend_port = 5173        # Vite 前端開發伺服器 port
-backend_port = 8000         # FastAPI 後端伺服器 port
-frontend_url = "http://localhost:5173"
-backend_url = "http://localhost:8000"
-
-[server.production]
-frontend_domain = "heranchat.demo-today.org"
-backend_domain = "api.demo-today.org"
-frontend_url = "https://heranchat.demo-today.org"
-backend_url = "https://api.demo-today.org"
-
-cloudflare_tunnel_name = "heran-tunnel"
+```bash
+# 僅變更 .env 時可略過 build。只修改一端時只需建置該服務。
+docker compose config --quiet
+docker compose build backend frontend
+docker compose up -d --no-build --force-recreate backend frontend
+docker compose ps
 ```
 
-### 同源 API 路由
+待服務就緒，從同一入口比對 `/api/config` 的 `app.version` 和 `/openapi.json` 的 `info.version`，再重新整理登入頁。環境設定不會自動同步至 Cloudflare。
 
-前端不從 `.env` 讀取 API URL，也不直接讀取 `config.toml`。瀏覽器固定使用
-`/api/*` 與 `/chat_uploads/*`：
+## 版本同步
 
-- 本機開發由 `vite.config.js` 代理到 `localhost:8000`。
-- Docker 部署由 `nginx.conf` 代理到 `backend:8000`。
-- `.env` 只保存後端機密資料與執行環境設定。
-
-`scripts/sync_config.py` 只會依 `config.toml` 更新
-`~/.cloudflared/config.yml`，不會再產生或修改 `.env`。
-
-## 使用方式
-
-### 修改 URL 或 Port
-
-1. 編輯 `config.toml` 中的 `[server]` 區塊
-2. 執行同步腳本：
-
-```powershell
-python scripts/sync_config.py
-```
-
-3. 根據提示重新啟動相關服務。實際監聽埠仍由 Uvicorn 啟動命令與
-   `vite.config.js` 決定，修改時必須保持一致。
-
-### 範例：修改本地開發 port
-
-假設你想把前端改到 port 3000，後端改到 port 8080：
-
-1. 編輯 `config.toml`:
-```toml
-[server.local]
-frontend_url = "http://localhost:3000"
-backend_url = "http://localhost:8080"
-```
-
-2. 同步修改 Uvicorn 啟動命令與 `vite.config.js` 的 proxy target。
-
-3. 如使用 Cloudflare Tunnel，執行同步：
-```powershell
-python scripts/sync_config.py
-```
-
-4. 重新啟動服務：
-```powershell
-# 重啟後端
-python -m backend.main
-
-# 重啟前端（在另一個終端）
-npm run dev
-
-# 重啟 cloudflared（如果使用）
-cloudflared tunnel run heran-tunnel
-```
-
-### 範例：修改生產域名
-
-1. 編輯 `config.toml`:
-```toml
-[server.production]
-frontend_domain = "chat.example.com"
-backend_domain = "api.example.com"
-frontend_url = "https://chat.example.com"
-backend_url = "https://api.example.com"
-```
-
-2. 執行同步腳本並重啟後端與 Cloudflare Tunnel。後端會直接從
-   `[server.local]` 和 `[server.production]` 的 `frontend_url` 建立 CORS 白名單。
-
-## 檔案關聯圖
-
-```
-config.toml (唯一來源)
-    ├─> ~/.cloudflared/config.yml (sync_config.py 生成)
-    │   └─> Cloudflare Tunnel 使用
-    └─> backend/main.py 直接讀取
-        └─> CORS 設定使用
-
-前端
-    ├─> /api/* (同源相對路徑)
-    └─> /chat_uploads/* (同源相對路徑)
-         ├─> Vite proxy (本機)
-         └─> Nginx proxy (Docker)
-```
-
-## 注意事項
-
-1. **永遠只修改 `config.toml`**，不要直接編輯 `.env` 或 `cloudflared/config.yml` 的 URL 設定
-2. API keys 等機密資訊仍可直接在 `.env` 中編輯，這些不會被覆蓋
-3. 修改配置後記得重啟相關服務才會生效
-4. 建議將 `config.toml` 納入版本控制，但 `.env` 應加入 `.gitignore`
-
-## 疑難排解
-
-### Q: 執行 `sync_config.py` 後前端還是連不到後端？
-A: 確認是否重新啟動了前端開發伺服器 (`npm run dev`)
-
-### Q: Cloudflare Tunnel 連不到本地服務？
-A: 確認是否重新啟動了 cloudflared (`cloudflared tunnel run`)
-
-### Q: 我的 API keys 不見了？
-A: `sync_config.py` 會保留所有非 URL 的環境變數，不會刪除 API keys
+1. 修改 `config.toml` 的 `[app].version`。以 `1.9.3` 為例，Git 標籤才加 `v` 前綴。
+2. 從專案根目錄執行 `python scripts/sync_version.py`。此[腳本](../scripts/sync_version.py)更新 `package.json` 與 `src/stores/appConfig.js` 的預設值。
+3. 另核對 `package-lock.json` 頂層及 `packages[""]` 的兩個 `version`，只更新專案自身版號。檢查 `git diff -- config.toml package.json package-lock.json src/stores/appConfig.js`。
+4. 跑[開發測試](DEVELOPMENT.md)，確認版號和建置結果後才提交、建立對應標籤。部署後再驗證實際 API。

@@ -1,5 +1,9 @@
 # SQL Workflow 前端執行步驟顯示開發計畫
 
+> 索引更新 2026-12-21 14:15（台北時間）｜整理基準 HeranChat **v1.9.3**（`3f5998b`）
+>
+> 歷史規格與實作紀錄。保留原文狀態，現行行為見[回答流程](CHAT_ANSWER_FLOW.md)與[開發指南](DEVELOPMENT.md)。
+
 狀態：MVP 已實作，待部署驗證
 
 ## Problem Statement

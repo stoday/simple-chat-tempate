@@ -17,7 +17,7 @@
         "id": "durable_state",
         "label": "持久化資料",
         "focus": ["fastapi", "sqlite", "rag_engine", "file_store"],
-        "note": "區分 SQLite 結構化狀態與聊天、RAG 檔案。"
+        "note": "區分 SQLite 結構化狀態與附件、RAG 原文及 ChromaDB 索引。"
       },
       {
         "id": "agent_tools",
@@ -96,8 +96,8 @@
     {
       "id": "file_store",
       "type": "database",
-      "label": "File Store",
-      "sublabel": "chat_uploads / rag_files",
+      "label": "檔案與 ChromaDB",
+      "sublabel": "附件、原文與向量索引",
       "tag": "/app/data",
       "pos": [1180, 80],
       "size": [190, 64]
@@ -139,7 +139,7 @@
     { "id": "fastapi_sqlite", "from": "fastapi", "to": "sqlite", "label": "SQL：狀態與事件", "labelAt": [730, 520] },
     { "id": "fastapi_rag", "from": "fastapi", "to": "rag_engine", "label": "管理 RAG 索引" },
     { "id": "agent_rag", "from": "agent", "to": "rag_engine", "label": "documents_rag_tool" },
-    { "id": "rag_files", "from": "rag_engine", "to": "file_store", "label": "讀取已索引文件" },
+    { "id": "rag_files", "from": "rag_engine", "to": "file_store", "label": "原文與向量索引" },
     { "id": "agent_sql", "from": "agent", "to": "sql_workflow", "label": "database_query_workflow_tool", "labelAt": [985, 520] },
     { "id": "sql_mssql", "from": "sql_workflow", "to": "mssql", "label": "驗證後 ODBC 查詢" }
   ],
@@ -148,24 +148,24 @@
       "dot": "cyan",
       "title": "正式入口",
       "items": [
-        "Nginx 供應 Vue SPA，並將 /api 與 /chat_uploads 代理至 FastAPI",
+        "Nginx 提供 Vue 頁面，代理 API 與附件",
         "JWT 由前端附加到 REST 與 SSE 請求"
       ]
     },
     {
       "dot": "emerald",
-      "title": "持久化界線",
+      "title": "持久化 · v1.9.3 · 2026-12-21",
       "items": [
         "SQLite 保存業務狀態、message_event、LLM 與 MSSQL 設定",
-        "Docker named volume 保存 SQLite、聊天附件與 RAG 文件"
+        "同卷保存 SQLite、附件、RAG 文件與 ChromaDB"
       ]
     },
     {
       "dot": "violet",
       "title": "Agent 能力",
       "items": [
-        "模型與 embedding provider 由資料庫設定，不在圖中綁定單一供應商",
-        "文件 RAG 與 Text-to-SQL 是獨立工具分支；SQL 必須先驗證再執行"
+        "管理員指定聊天模型與嵌入模型",
+        "文件與 SQL 分開查詢，SQL 先驗證再執行"
       ]
     }
   ]

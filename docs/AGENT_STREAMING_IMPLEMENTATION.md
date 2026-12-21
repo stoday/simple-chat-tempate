@@ -1,5 +1,9 @@
 # Agent streaming implementation
 
+> 索引更新 2026-12-21 14:15（台北時間）｜整理基準 HeranChat **v1.9.3**（`3f5998b`）
+>
+> 歷史規格與實作紀錄。保留原文狀態，現行行為見[回答流程](CHAT_ANSWER_FLOW.md)與[開發指南](DEVELOPMENT.md)。
+
 Status: implemented on 2026-08-18. The normative product contract and acceptance criteria are in [AGENT_STREAMING_SPEC.md](AGENT_STREAMING_SPEC.md).
 
 ## Public HTTP contract

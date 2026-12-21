@@ -1,5 +1,9 @@
 # HERANCHAT deployed SQL test report
 
+> 索引更新 2026-12-21 14:15（台北時間）｜整理基準 HeranChat **v1.9.3**（`3f5998b`）
+>
+> 歷史測試結果。原測試日期與環境不變，不能作為本版驗收證據。現行測試見[執行指南](README.md)。
+
 - Date: 2026-08-24 (Asia/Taipei)
 - Target: https://heranchat.demo-today.org/
 - Account: demo admin session already present in browser
