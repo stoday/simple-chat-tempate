@@ -28,8 +28,10 @@ RUN pip install --upgrade pip && pip install -r /app/backend/requirements.txt
 
 COPY . /app
 
-RUN mkdir -p /app/data/chat_uploads /app/data/rag_files
+RUN mkdir -p /app/data/chat_uploads /app/data/rag_files \
+    && ln -sT /app/data/chromadb /app/chromadb
 
 EXPOSE 8000
 
-CMD ["uvicorn", "backend.main:app", "--host", "0.0.0.0", "--port", "8000"]
+# Existing volumes may predate ChromaDB persistence.
+CMD ["sh", "-c", "mkdir -p /app/data/chromadb && exec uvicorn backend.main:app --host 0.0.0.0 --port 8000"]

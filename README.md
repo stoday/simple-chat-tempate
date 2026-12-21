@@ -72,10 +72,12 @@ SIMPLECHAT_DB_PATH=backend/simplechat.db
 CHAT_UPLOAD_ROOT=backend/chat_uploads
 ```
 
-### Docker 部署與 SQLite 持久化
+### Docker 部署與 SQLite、ChromaDB 持久化
 
-專案提供 `docker-compose.yml`，會將 SQLite 資料庫放在 named volume
-`simplechat_data`，因此重建容器時資料不會跟著容器刪除。
+**舊版首次升級請先完成 [ChromaDB 遷移](docs/CHROMADB_MIGRATION.md)**，避免重建後端時遺失舊容器內的向量索引。
+
+`simplechat_data` 掛載於 `/app/data`，保存 SQLite、聊天附件、RAG 原始檔與向量索引。
+後端映像將 Akasha 使用的 `/app/chromadb` 連結至 `/app/data/chromadb`。
 
 ```bash
 # 建置並啟動 backend/frontend

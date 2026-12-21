@@ -68,6 +68,7 @@ Internet（可選 Cloudflare Tunnel）
   simplechat_data -> /app/data/simplechat.db
                   -> /app/data/chat_uploads
                   -> /app/data/rag_files
+                  -> /app/data/chromadb <- /app/chromadb (symlink)
   ollama          -> /root/.ollama
 
 可即時編輯的 prompt：
@@ -385,7 +386,7 @@ sudo docker compose logs --tail 100 backend frontend
 - backend：Python 3.11 slim、FastAPI/Uvicorn、unixODBC、Microsoft ODBC Driver 18、`libgssapi-krb5-2`。
 - frontend：Node 20 build stage，Nginx 1.27 runtime。
 - frontend 對 host 開 TCP 80；backend 只在 Compose network expose 8000。
-- `simplechat_data` named volume 保存 SQLite、chat uploads 與 RAG files。
+- `simplechat_data` named volume 保存 SQLite、chat uploads、RAG files 與 ChromaDB 向量索引。
 - `optimized_prompt_full.txt` 是 writable bind mount；host 上修改後，新 request 會讀到新內容。
 
 ### 5.9 驗證 app、Ollama 與 ODBC
@@ -518,6 +519,8 @@ unset BACKUP_STAMP
 
 ### 7.2 整個 app data volume
 
+新版包含 ChromaDB。備份整個 volume 前先暫停寫入並用 `sudo docker compose stop backend` 停止後端，完成後用 `sudo docker compose start backend` 恢復。第 7.1 節的 SQLite 單檔備份不含向量索引。
+
 ```bash
 cd /opt/heranchat
 mkdir -p backups
@@ -541,6 +544,8 @@ unset BACKUP_STAMP
 備份不等於可還原。應定期在隔離環境建立新 volume，實際還原、啟動 container、登入並讀取一筆 conversation／upload。
 
 ## 8. 日常更新與 rollback
+
+**從 v1.9.2 或更舊的版本首次升級，請先依 [ChromaDB 持久化升級指南](CHROMADB_MIGRATION.md) 搬移索引。完成前不要執行下方更新指令。**
 
 ### 更新
 
