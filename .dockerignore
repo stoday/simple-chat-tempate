@@ -14,6 +14,7 @@ backend/.test-*-uploads-*
 venv
 chromadb/
 backups/
+artifacts/evaluation/
 
 backend/simplechat.db
 backend/simplechat.db-shm

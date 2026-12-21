@@ -1,6 +1,8 @@
 # 遠端 Text-to-SQL 驗證
 
-> 文件更新 2026-12-21 14:15（台北時間）｜適用版本 HeranChat **v1.9.3**（`3f5998b`）
+> 文件更新 2026-12-21 17:18（台北時間）｜基準版本 HeranChat **v1.9.3**（`3f5998b`）
+
+若要比較一般問答、SQL、RAG、搜尋與混合工具的速度及品質，請使用[新版評估工具](../docs/EVALUATION.md)。下方保留原有 SQL 專用 runner 的操作方式。
 
 **舊版首次升級先完成 [ChromaDB 遷移](../docs/CHROMADB_MIGRATION.md)。** [PowerShell 腳本](../scripts/remote_text_to_sql.ps1) 預設會更新並重建遠端容器，不會替你搬移舊索引。只測現有站點時用 `-SkipDeploy`，且須已建好測試映像。
 

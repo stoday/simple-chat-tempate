@@ -1,6 +1,6 @@
 # HeranChat
 
-> 文件更新 2026-12-21 14:15（台北時間）｜適用版本 HeranChat **v1.9.3**（`3f5998b`）
+> 文件更新 2026-12-21 17:18（台北時間）｜基準版本 HeranChat **v1.9.3**（`3f5998b`），含工作區新增的評估工具
 
 HeranChat 提供多使用者對話、文件檢索、Text-to-SQL 與即時串流。
 
@@ -27,6 +27,7 @@ HeranChat 提供多使用者對話、文件檢索、Text-to-SQL 與即時串流�
 | 變更品牌、金鑰、網域或版本 | [設定速查](CONFIG_QUICK_GUIDE.md) · [設定管理](docs/CONFIG_MANAGEMENT.md) · [網域與代理](docs/DOMAIN_CONFIG.md) |
 | 查架構與程式 | [架構圖](docs/architecture/README.md) · [資料庫](docs/DB_SCHEMA.md) · [回答流程](docs/CHAT_ANSWER_FLOW.md) |
 | 開發與驗證 | [開發與測試](docs/DEVELOPMENT.md) · [遠端 SQL 測試](tests/README.md) |
+| 比較模型、Prompt 或工具改版 | [50 題評估系統](docs/EVALUATION.md) · [評估題庫](tests/evaluation/cases.json) |
 
 ## 全新 Docker 部署
 

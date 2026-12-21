@@ -10,6 +10,7 @@ rag_uploads/
 backend/codegen/
 
 # Logs
+artifacts/evaluation/
 logs
 *.log
 npm-debug.log*
