@@ -1,6 +1,6 @@
 # HeranChat
 
-> 文件更新 2026-12-21 17:18（台北時間）｜基準版本 HeranChat **v1.9.3**（`3f5998b`），含工作區新增的評估工具
+> 文件更新 2026-12-22（台北時間）｜適用版本 HeranChat **v1.10.0**
 
 HeranChat 提供多使用者對話、文件檢索、Text-to-SQL 與即時串流。
 
@@ -9,11 +9,11 @@ HeranChat 提供多使用者對話、文件檢索、Text-to-SQL 與即時串流�
 - **🔐 用戶系統**：註冊、登入、角色權限管理（User / Admin）
 - **💬 多對話管理**：每位用戶可建立多個對話，支援重命名、刪除
 - **📎 檔案上傳**：支援多檔案上傳，自動分類儲存
-- **🧠 RAG 知識庫**：管理員可上傳共用文件作為背景知識
+- **🧠 RAG 知識庫**：管理員上傳各類共用文件並建立索引。每次提問先比對向量，相關片段交由 Akasha RAG 查證
 - **⚙️ 動態配置**：管理員可即時調整 LLM 模型、Temperature、System Prompt
 - **🎨 主題自訂**：透過 `config.toml` 客製品牌、色票、角色設定
 - **🔄 串流回應**：支援 AI 逐字串流輸出，提升使用者體驗
-- **🤖 Agent 緩存**：代理緩存機制，提升回應速度
+- **ERP 查詢**：每則回覆建立獨立 Agent，查詢營運數據時載入 Akasha 原生 [erp-query](backend/skills/erp-query/SKILL.md)
 
 ---
 
@@ -21,6 +21,7 @@ HeranChat 提供多使用者對話、文件檢索、Text-to-SQL 與即時串流�
 
 | 工作 | 操作文件 |
 |---|---|
+| v1.10.0 版本與操作 | [升級與功能說明](docs/RELEASE_1.10.0.md) · [程式交接簡報](docs/HeranChat-Handover.html) · [功能教學](docs/TUTORIALS.md) |
 | v1.9.2 或更舊的 Docker 主機首次升級 | **先讀 [ChromaDB 遷移](docs/CHROMADB_MIGRATION.md)，先保留舊容器，再備份、搬移、重建** |
 | 新裝 Docker、Ollama、GPU 或備份 | [Linux 部署與驗收](docs/CENTOS_GPU_DOCKER_DEPLOYMENT.md) |
 | 搬到另一台主機並保留帳號、聊天與索引 | [跨主機搬遷](docs/MIGRATION_GUIDE.md) |
@@ -28,6 +29,8 @@ HeranChat 提供多使用者對話、文件檢索、Text-to-SQL 與即時串流�
 | 查架構與程式 | [架構圖](docs/architecture/README.md) · [資料庫](docs/DB_SCHEMA.md) · [回答流程](docs/CHAT_ANSWER_FLOW.md) |
 | 開發與驗證 | [開發與測試](docs/DEVELOPMENT.md) · [遠端 SQL 測試](tests/README.md) |
 | 比較模型、Prompt 或工具改版 | [50 題評估系統](docs/EVALUATION.md) · [評估題庫](tests/evaluation/cases.json) |
+
+有可查的共用索引時，一般問句也會送到所選的向量服務比對。正式站請先確認供應商與資料傳送範圍。詳見 [文件檢索設定](docs/CONFIG_MANAGEMENT.md)。
 
 ## 全新 Docker 部署
 

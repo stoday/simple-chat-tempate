@@ -1,6 +1,6 @@
 # SQLite 與實體資料配置
 
-> 文件更新 2026-12-21 14:15（台北時間）｜適用版本 HeranChat **v1.9.3**（`3f5998b`）
+> 文件更新 2026-12-22（台北時間）｜適用版本 HeranChat **v1.10.0**
 
 [database.py](../backend/database.py) 的 `init_db` 建立八張表並啟用 WAL，另為舊有的 message、rag_file 和 llm_config 補欄位。`get_connection` 啟用 SQLite 外鍵。預設模型資料只在尚未建立時插入。
 

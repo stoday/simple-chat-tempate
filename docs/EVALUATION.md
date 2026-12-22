@@ -1,8 +1,10 @@
 # HeranChat 回答品質與效能評估
 
-> 文件更新 2026-12-22（台北時間）｜基準 HeranChat **v1.9.3**，含工作區實驗｜評估格式 **1**
+> 文件更新 2026-12-22（台北時間）｜適用版本 HeranChat **v1.10.0**
 
-要比較 SQL 重試改善、模型或未來 Skill 改版，先用同一版[題庫](../tests/evaluation/cases.json)和同一份資料各跑一次。工具不會部署服務、更改業務設定、建立帳號或自行執行參考 SQL。只有 `--live` 會把題目送到指定的服務，並在該站建立測試對話。
+評估格式為 1。[向量預檢前後的對照結果](AKASHA_SKILL_EVALUATION.md)另列於測試紀錄。
+
+要比較 SQL 重試改善、模型或 Skill 改版，先用同一版[題庫](../tests/evaluation/cases.json)和同一份資料各跑一次。工具不會部署服務、更改業務設定、建立帳號或自行執行參考 SQL。只有 `--live` 會把題目送到指定的服務，並在該站建立測試對話。
 
 ## 1. 先離線確認題庫與報告
 
@@ -47,12 +49,14 @@ python tests/evaluation/evaluate.py --live --label before --model gemma4-26b --s
 - 一題一個具名新對話，排除 New Chat 自動命名的額外模型呼叫。串流中斷最多連線 11 次，從最後序號續接，不重新提交問題。`--timeout` 預設 300 秒，含重連等待與心跳。逾時不代表伺服器工作已取消。
 - 完整測試會留下對話及可能的圖檔，請在測試站依保留政策處理。退出碼 0 表示未發現自動檢查異常，1 表示有異常需查報告，2 表示選項、輸入或環境錯誤。即使退出碼是 0 仍需覆核答案。
 
-### 比較 Prompt Skill
+### 比較原生 ERP Skill 與舊版
 
-在後端分別設定 `HERANCHAT_PROMPT_SKILLS=0`、`HERANCHAT_PROMPT_SKILLS=1`，啟動後確認索引和模型相同。下例每組各跑一次並替換標籤。正式比較建議交替順序並至少重複三輪。保持 SQL 資料快照與文件雜湊一致，另外記錄暖機時間。
+分別啟動舊版 `fd22465`（預設設定）與新版，使用同一份新版評估腳本。確認模型、資料快照與文件索引相同，分開標記 baseline 和 native-erp。正式比較建議交替順序並至少重複三輪，另外記錄暖機時間。
+
+SQL 題允許 `load_skill`，仍須有 SQL 工具或執行階段紀錄。載入次數計入總工具次數。一般題與純 RAG 題不應呼叫 `load_skill`。RAG 題若直接根據摘要回答，缺少文件工具紀錄，判定為路由不合格。
 
 ```powershell
-python tests/evaluation/evaluate.py --live --label skills-off --model gemma4:26b --snapshot local-test --case S01 --case S02 --case S05 --case V06 --case G08 --case M05 --case R01 --case R04 --case R08
+python tests/evaluation/evaluate.py --live --label native-erp --model gemma4:26b --snapshot local-test --case S01 --case S02 --case S05 --case V06 --case G08 --case M05 --case R01 --case R04 --case R08
 ```
 
 M05 僅用允許外送的資料。若分開測試 SQL 與文件，兩組須沿用各自相同的工具清單。比對實際 SQL 執行、修復、工具類別與時間，也要核對空結果是否保留、排名是否正確及文件答案能否從指定頁面取得。自動標記不能取代人工評分。

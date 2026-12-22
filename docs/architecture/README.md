@@ -1,8 +1,8 @@
 # HeranChat 架構與資料流
 
-> 文件更新 2026-12-21 14:15（台北時間）｜適用版本 HeranChat **v1.9.3**（`3f5998b`）
+> 文件更新 2026-12-22（台北時間）｜適用版本 HeranChat **v1.10.0**
 
-本次更新系統架構圖，聊天資料流沿用既有圖。兩圖的適用版本以本頁標註為準。
+圖中的 Agent Worker 包含回覆前的向量比對與命中後的 RAG 查證。文件不使用 Skill，ERP 取數時才載入 erp-query。舊版圖表截圖僅作歷史參考。
 
 本目錄保存 HeranChat 的可編輯 Archify JSON 規格、可直接以瀏覽器開啟的互動式 HTML，以及自動瀏覽器檢查產生的收據與 light/dark 截圖。
 
@@ -35,7 +35,7 @@ Agent 有兩條主要企業資料工具分支：`documents_rag_tool` 只讀取�
 
 1. Vue/Pinia 將文字、附件與 `conversation_id` 送到 `POST /api/messages`。
 2. FastAPI 驗證 JWT，先寫入使用者訊息與 pending assistant 訊息；附件內容寫入 file store，metadata 寫入 SQLite。
-3. 背景 Agent 收到對話歷史、system prompt 與可用檔案路徑，接著呼叫模型並按需要選用 RAG 或 Text-to-SQL 工具。
+3. 後端先比對本次問題與可用文件的向量，命中才執行 Akasha RAG。外層 Agent 收到查證結果、對話歷史、系統提示與附件資訊，需要 ERP 數據時載入 erp-query。
 4. Agent 產生的 `thinking`、`tool_call`、`tool_result`、`workflow_stage`、`answer_delta` 與 terminal event 都包成 version 1 envelope。
 5. 每個事件取得遞增 `sequence` 後寫入 SQLite `message_event`，同時通知目前的 in-memory subscriber queue。
 6. 前端使用回覆訊息 ID 訂閱 `GET /api/messages/{id}/stream`；重新連線時帶 `after_sequence`，後端先從 SQLite replay 再接續 live queue。
@@ -47,7 +47,7 @@ Agent 有兩條主要企業資料工具分支：`documents_rag_tool` 只讀取�
 |---|---|
 | 入口與儲存 | [Nginx](../../nginx.conf)、[Compose](../../docker-compose.yml)、[Dockerfile](../../Dockerfile) |
 | 訊息與資料庫 | [main.py](../../backend/main.py) 的 `create_message`、`stream_message` 與 [database.py](../../backend/database.py) 的 `init_db` |
-| Agent 與檢索 | [tools.py](../../backend/tools.py) 的 `build_agent`、`_build_rag_data_sources`、[SQL 工作流程](../../backend/sql_workflow.py) |
+| Agent 與檢索 | [向量比對](../../backend/rag_router.py)、[tools.py](../../backend/tools.py) 的 `build_agent`、[SQL 工作流程](../../backend/sql_workflow.py) |
 | 串流重播 | [事件保存](../../backend/streaming_events.py)、[前端訂閱](../../src/stores/chat.js)、[事件處理](../../src/services/agentStream.js) |
 
 ## 重新產生與檢查

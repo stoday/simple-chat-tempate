@@ -1,6 +1,6 @@
 # HeranChat 遠端 GPU 主機環境安裝指南
 
-> 文件更新 2026-12-21 14:15（台北時間）｜適用版本 HeranChat **v1.9.3**（`3f5998b`）
+> 文件更新 2026-12-22（台北時間）｜適用版本 HeranChat **v1.10.0**
 
 本次核對專案程式與容器配置。外部套件及舊系統相容性資料沿用 2026-09-10 研究，部署前須依目標機驗證。
 
@@ -433,7 +433,7 @@ sudo docker compose exec backend python -c \
 LLM model: ollama:http://host.docker.internal:11434@gemma4:26b
 ```
 
-在 Admin UI 按「測試 LLM 模型」，再設定／測試 MSSQL。Embedding model 目前 UI 與 repo 測試主要使用 Gemini 或 OpenAI 格式；在沒有對目前 build 做 Ollama embedding 實測前，不要假設 chat model 可用就代表 RAG embedding 也可用。
+在管理頁分別測試 LLM、Embedding 與 MSSQL。已在測試站驗證 Ollama 的 gemma4:26b 和 bge-large 組合。請使用部署主機實際安裝的模型名稱。建立共用索引後，一般問句也可能傳至向量服務。v1.10.0 沒有新增必填環境變數，門檻詳見[設定管理](CONFIG_MANAGEMENT.md)。
 
 ### 5.10 驗證資料持久化與 prompt mount
 
@@ -530,7 +530,7 @@ unset BACKUP_STAMP
 
 ### 7.2 整個 app data volume
 
-使用[跨主機搬遷第 2 步](MIGRATION_GUIDE.md#2-停寫與備份)的同一組指令，取得主機上的 `data.tgz` 與 `SHA256SUMS`。在需要 sudo 的主機請為每個 Docker 指令加上 sudo。事前暫停寫入並確認資料卷來源。v1.9.3 的整卷備份包含 ChromaDB。舊版仍須[另行遷移容器內索引](CHROMADB_MIGRATION.md)。第 7.1 節的 SQLite 單檔備份不含索引或檔案。
+使用[跨主機搬遷第 2 步](MIGRATION_GUIDE.md#2-停寫與備份)的同一組指令，取得主機上的 `data.tgz` 與 `SHA256SUMS`。在需要 sudo 的主機請為每個 Docker 指令加上 sudo。事前暫停寫入並確認資料卷來源。自 v1.9.3 完成持久化後的整卷備份包含 ChromaDB。舊版仍須[另行遷移容器內索引](CHROMADB_MIGRATION.md)。第 7.1 節的 SQLite 單檔備份不含索引或檔案。
 
 只做例行備份或準備在原機升級時，確認壓縮檔可讀後，以 `sudo docker compose start backend` 恢復原容器。跨機切換期間保持來源站停寫。還原步驟見[搬遷指南第 3、4 步](MIGRATION_GUIDE.md#3-在新主機還原到空卷)。
 

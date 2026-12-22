@@ -14,13 +14,13 @@ def test_build_agent_routes_questions_with_an_empty_configured_prompt(client, mo
         captured.update(kwargs)
         return SimpleNamespace()
 
-    monkeypatch.setattr(tools, "build_documents_rag_tool", lambda: SimpleNamespace())
     monkeypatch.setattr(tools.akasha, "agents", fake_agents)
 
     tools.build_agent(stream=True)
 
     assert captured["system_prompt"] == tools._CHAT_ROUTING_PROMPT
-    assert tools.database_query_tool in captured["tools"]
+    assert tools.database_query_tool not in captured["tools"]
+    assert captured["skills"][0].tools == (tools.database_query_tool,)
     assert tools.table_db_content_tool in captured["tools"]
     assert captured["stream"] is True
 

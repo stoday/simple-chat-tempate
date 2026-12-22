@@ -36,6 +36,18 @@ def event(n, kind, **payload):
     return dict(version=1, type=kind, message_id=42, sequence=n, payload=payload)
 
 
+def test_skill_loading_does_not_replace_data_tools():
+    load = event(1, "tool_call", name="load_skill")
+    query = event(2, "tool_call", name="database_query_workflow_tool")
+    trace = {"events": [load, query, event(3, "answer_delta", delta="ok"), event(4, "done")]}
+    result = ev.score(case("S01"), trace)
+    assert result["route_ok"] and result["calls"] == ["load_skill", "sql"]
+    assert not ev.score(case("S01"), {"events": [load]})["route_ok"]
+    trace["events"][1] = event(2, "tool_call", name="documents_rag_tool")
+    assert not ev.score(case("R01"), trace)["route_ok"]
+    assert not ev.score(case("G01"), {"events": [load]})["route_ok"]
+
+
 def test_dataset():
     rows = ev.dataset()
     assert Counter(x["group"] for x in rows) == {

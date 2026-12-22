@@ -5221,15 +5221,15 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
         <text data-detail="context" x="730" y="396" class="t-muted" font-size="9" text-anchor="middle">API + SSE :8000</text>
         </g>
 
-        <g id="node-agent" data-node-id="agent" data-node-label="Akasha Agent" tabindex="0" role="button" aria-label="Focus Akasha Agent, Thread-local tools, Architecture component" aria-pressed="false" data-node-kind="backend" data-node-sublabel="Thread-local tools" data-node-tag="stream=true" data-node-context="Architecture component">
-          <title>Akasha Agent · Thread-local tools · Architecture component · stream=true</title>
+        <g id="node-agent" data-node-id="agent" data-node-label="Akasha Agent" tabindex="0" role="button" aria-label="Focus Akasha Agent, ERP Skill / RAG, Architecture component" aria-pressed="false" data-node-kind="backend" data-node-sublabel="ERP Skill / RAG" data-node-tag="stream=true" data-node-context="Architecture component">
+          <title>Akasha Agent · ERP Skill / RAG · Architecture component · stream=true</title>
           <rect x="900" y="350" width="170" height="64" rx="6" class="c-mask"/>
           <rect x="900" y="350" width="170" height="64" rx="6" class="c-backend" stroke-width="1.5"/>
           <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(906 356) scale(0.6875)">
             <path d="M6 3 3 8l3 5M10 3l3 5-3 5"/>
           </g>
           <text data-node-label="" data-detail-anchor="" x="985" y="380" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">Akasha Agent</text>
-        <text data-detail="context" x="985" y="396" class="t-muted" font-size="9" text-anchor="middle">Thread-local tools</text>
+        <text data-detail="context" x="985" y="396" class="t-muted" font-size="9" text-anchor="middle">ERP Skill / RAG</text>
         <text data-detail="fine" x="985" y="406" class="t-backend" font-size="7" text-anchor="middle">stream=true</text>
         </g>
 
@@ -5257,15 +5257,15 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
         <text data-detail="context" x="730" y="126" class="t-muted" font-size="9" text-anchor="middle">Brand / CORS / secrets</text>
         </g>
 
-        <g id="node-rag_engine" data-node-id="rag_engine" data-node-label="文件 RAG" tabindex="0" role="button" aria-label="Focus 文件 RAG, Akasha retrieval, Architecture component" aria-pressed="false" data-node-kind="backend" data-node-sublabel="Akasha retrieval" data-node-context="Architecture component">
-          <title>文件 RAG · Akasha retrieval · Architecture component</title>
+        <g id="node-rag_engine" data-node-id="rag_engine" data-node-label="文件 RAG" tabindex="0" role="button" aria-label="Focus 文件 RAG, 向量比對 + BM25, Architecture component" aria-pressed="false" data-node-kind="backend" data-node-sublabel="向量比對 + BM25" data-node-context="Architecture component">
+          <title>文件 RAG · 向量比對 + BM25 · Architecture component</title>
           <rect x="900" y="80" width="170" height="64" rx="6" class="c-mask"/>
           <rect x="900" y="80" width="170" height="64" rx="6" class="c-backend" stroke-width="1.5"/>
           <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(906 86) scale(0.6875)">
             <path d="M6 3 3 8l3 5M10 3l3 5-3 5"/>
           </g>
           <text data-node-label="" data-detail-anchor="" x="985" y="110" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">文件 RAG</text>
-        <text data-detail="context" x="985" y="126" class="t-muted" font-size="9" text-anchor="middle">Akasha retrieval</text>
+        <text data-detail="context" x="985" y="126" class="t-muted" font-size="9" text-anchor="middle">向量比對 + BM25</text>
         </g>
 
         <g id="node-file_store" data-node-id="file_store" data-node-label="檔案與 ChromaDB" tabindex="0" role="button" aria-label="Focus 檔案與 ChromaDB, 附件、原文與向量索引, Architecture component" aria-pressed="false" data-node-kind="database" data-node-sublabel="附件、原文與向量索引" data-node-tag="/app/data" data-node-context="Architecture component">
@@ -5595,7 +5595,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
       <div class="card">
         <div class="card-header">
           <div class="card-dot emerald"></div>
-          <h3>持久化 · v1.9.3 · 2026-12-21</h3>
+          <h3>持久化 · v1.10.0 · 2026-12-22</h3>
         </div>
         <ul>
           <li>&bull; SQLite 保存業務狀態、message_event、LLM 與 MSSQL 設定</li>
@@ -5610,7 +5610,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
         </div>
         <ul>
           <li>&bull; 管理員指定聊天模型與嵌入模型</li>
-          <li>&bull; 文件與 SQL 分開查詢，SQL 先驗證再執行</li>
+          <li>&bull; 文件先比對向量，ERP 由 Skill 載入查詢工具</li>
         </ul>
       </div>
     </div>

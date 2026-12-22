@@ -64,7 +64,7 @@
       "id": "agent",
       "type": "backend",
       "label": "Akasha Agent",
-      "sublabel": "Thread-local tools",
+      "sublabel": "ERP Skill / RAG",
       "tag": "stream=true",
       "pos": [900, 350],
       "size": [170, 64]
@@ -89,7 +89,7 @@
       "id": "rag_engine",
       "type": "backend",
       "label": "文件 RAG",
-      "sublabel": "Akasha retrieval",
+      "sublabel": "向量比對 + BM25",
       "pos": [900, 80],
       "size": [170, 64]
     },
@@ -154,7 +154,7 @@
     },
     {
       "dot": "emerald",
-      "title": "持久化 · v1.9.3 · 2026-12-21",
+      "title": "持久化 · v1.10.0 · 2026-12-22",
       "items": [
         "SQLite 保存業務狀態、message_event、LLM 與 MSSQL 設定",
         "同卷保存 SQLite、附件、RAG 文件與 ChromaDB"
@@ -165,7 +165,7 @@
       "title": "Agent 能力",
       "items": [
         "管理員指定聊天模型與嵌入模型",
-        "文件與 SQL 分開查詢，SQL 先驗證再執行"
+        "文件先比對向量，ERP 由 Skill 載入查詢工具"
       ]
     }
   ]

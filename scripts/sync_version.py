@@ -15,6 +15,8 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 CONFIG_FILE = ROOT_DIR / "config.toml"
 PACKAGE_JSON = ROOT_DIR / "package.json"
 APP_CONFIG_JS = ROOT_DIR / "src" / "stores" / "appConfig.js"
+PACKAGE_LOCK = ROOT_DIR / "package-lock.json"
+BACKEND_MAIN = ROOT_DIR / "backend" / "main.py"
 
 
 def read_version_from_config():
@@ -82,6 +84,29 @@ def update_app_config_js(version):
         return False
 
 
+def update_release_files(version):
+    """同步專案鎖檔及 API 備援版號，保留相依套件與串流協定的版本。"""
+    lock = PACKAGE_LOCK.read_text(encoding="utf-8")
+    data = json.loads(lock)
+    for entry in (data, data["packages"][""]):
+        entry["version"] = version
+    # Only replace the two project fields, not dependency versions.
+    updated = re.sub(r'(?m)^(  |      )"version": "[^"]+"',
+                     lambda m: f'{m[1]}"version": "{version}"', lock, count=2)
+    if json.loads(updated) != data:
+        raise ValueError("package-lock.json 結構已變動，請核對根套件版號")
+    source = BACKEND_MAIN.read_text(encoding="utf-8")
+    backend, count = re.subn(r'(?m)^_api_version = "[^"]+"',
+                             f'_api_version = "{version}"', source)
+    if count != 1:
+        raise ValueError("找不到唯一的後端備援版號")
+    if updated != lock:
+        PACKAGE_LOCK.write_text(updated, encoding="utf-8")
+    if backend != source:
+        BACKEND_MAIN.write_text(backend, encoding="utf-8")
+    return True
+
+
 def main():
     print("🔄 開始同步版本號...")
     print(f"📂 專案根目錄: {ROOT_DIR}")
@@ -100,6 +125,7 @@ def main():
     success = True
     success &= update_package_json(version)
     success &= update_app_config_js(version)
+    success &= update_release_files(version)
     
     print()
     if success:

@@ -9,7 +9,7 @@ const DEFAULT_CONFIG = {
     login_subtitle: '您的專屬 AI 助理',
   },
   app: {
-    version: '1.9.3',
+    version: '1.10.0',
   },
   roles: {
     allowed: ['admin', 'user'],

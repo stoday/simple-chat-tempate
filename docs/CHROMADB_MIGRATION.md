@@ -1,6 +1,6 @@
-# HeranChat v1.9.3 ChromaDB 持久化升級指南
+# HeranChat v1.10.0 ChromaDB 持久化升級指南
 
-> 文件更新 2026-12-21 14:15（台北時間）｜適用版本 HeranChat **v1.9.3**（`3f5998b`）
+> 文件更新 2026-12-22（台北時間）｜適用版本 HeranChat **v1.10.0**
 
 適用於 Linux 上以本專案 Docker Compose 佈建的主機。從 v1.9.2 或更舊版本升級時，**在移除或重建舊後端之前，先備份並遷移索引**。全新部署或已完成遷移的主機可直接跳到第 3 步。跨主機搬遷請在來源機完成驗收後，依[搬遷指南](MIGRATION_GUIDE.md)備份整卷。
 
@@ -8,7 +8,7 @@
 
 Akasha 從工作目錄讀寫 `chromadb/`。舊版將向量索引放在後端容器的可寫層，SQLite 中的「已建立索引」狀態無法保證向量檔案仍存在。
 
-v1.9.3 的 [Dockerfile](../Dockerfile) 建立 `/app/chromadb → /app/data/chromadb` 符號連結，並在 Uvicorn 啟動前建立目的目錄。Compose 繼續將原有的 `simplechat_data` 掛載到 `/app/data`。因此備份整個資料卷會同時保存索引、SQLite、聊天附件及 RAG 原始文件。[.dockerignore](../.dockerignore) 排除開發機的索引和備份目錄。
+自 v1.9.3 起，[Dockerfile](../Dockerfile) 建立 `/app/chromadb → /app/data/chromadb` 符號連結，並在 Uvicorn 啟動前建立目的目錄。Compose 繼續將原有的 `simplechat_data` 掛載到 `/app/data`。因此備份整個資料卷會同時保存索引、SQLite、聊天附件及 RAG 原始文件。[.dockerignore](../.dockerignore) 排除開發機的索引和備份目錄。
 
 ## 1. 確認舊容器並建置新版
 
@@ -28,8 +28,9 @@ git rev-parse HEAD
 以下示範部署指定版本。每一步成功後再繼續。建置映像不會取代正在執行的容器。
 
 ```bash
-git fetch origin tag v1.9.3
-git checkout --detach v1.9.3
+git fetch origin
+# 將已驗證的 v1.10.0 commit 或已發布標籤設為 RELEASE_REF
+git checkout --detach "${RELEASE_REF:?請先設定已驗證的版本}"
 sudo docker compose config --quiet
 sudo docker compose build backend frontend
 ```
@@ -69,7 +70,7 @@ sudo docker compose exec backend sh -ec '
 '
 ```
 
-待後端就緒後執行 `curl -fsS http://127.0.0.1/api/config`，確認 `app.version` 為 `1.9.3`。比對原索引大小和檔案，登入後使用原有文件測試 RAG 問答。全新部署首次建立索引前目錄可以是空的。
+待後端就緒後執行 `curl -fsS http://127.0.0.1/api/config`，確認 `app.version` 為 `1.10.0`。比對原索引大小和檔案，登入後使用原有文件測試 RAG 問答。全新部署首次建立索引前目錄可以是空的。
 
 ## 故障處理與後續備份
 

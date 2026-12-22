@@ -37,10 +37,14 @@ def test_index_and_query_follow_installed_akasha_rag_interface(client, monkeypat
         headers=headers,
     )
     assert indexed.status_code == 200, indexed.text
-    assert tools.documents_rag_function("How long is the warranty?") == "Warranty policy retrieved"
+    from akasha.utils.db.db_structure import dbs
+    chunks = dbs()
+    with main.get_connection() as db:
+        cfg = main.load_llm_config(db)
+    assert tools.documents_rag_function("How long is the warranty?", cfg, chunks) == "Warranty policy retrieved"
     assert rag.call_count == 2
     assert rag.call_args.kwargs["prompt"] == "How long is the warranty?"
-    assert rag.call_args.kwargs["data_source"]
+    assert rag.call_args.kwargs["data_source"] is chunks
 
 
 def test_ollama_index_summary_and_admin_probe_share_context(client, monkeypatch):
@@ -289,7 +293,7 @@ def test_searchable_sources_include_only_currently_indexed_files(
     assert sources[0].name.endswith("indexed.txt")
 
 
-def test_agent_registers_document_tool_only_when_sources_are_searchable(
+def test_agent_does_not_send_document_summaries_or_repeat_preflight(
     client: TestClient, monkeypatch
 ):
     import backend.main as main
@@ -309,6 +313,7 @@ def test_agent_registers_document_tool_only_when_sources_are_searchable(
     monkeypatch.setattr(tools, "akasha", fake_akasha)
 
     tools.build_agent(stream=False)
+    assert [s.name for s in captured[-1]["skills"]] == ["erp-query"]
     assert not any(
         tool.get("tool_name") == "documents_rag_tool"
         for tool in captured[-1]["tools"]
@@ -347,7 +352,9 @@ def test_agent_registers_document_tool_only_when_sources_are_searchable(
     assert indexed.status_code == 200
 
     tools.build_agent(stream=False)
-    assert any(
+    assert [s.name for s in captured[-1]["skills"]] == ["erp-query"]
+    assert "Test summary" not in captured[-1]["system_prompt"]
+    assert not any(
         tool.get("tool_name") == "documents_rag_tool"
         for tool in captured[-1]["tools"]
         if isinstance(tool, dict)
@@ -480,7 +487,6 @@ def test_rag_query_rebuilds_instance_when_configured_model_changes(
     client: TestClient, monkeypatch
 ):
     import backend.main as main
-    import backend.rag_state as rag_state
     import backend.tools as tools
 
     headers = _admin_headers(client)
@@ -501,17 +507,10 @@ def test_rag_query_rebuilds_instance_when_configured_model_changes(
         def __call__(self, *, data_source, prompt):
             return "fresh response"
 
-    class OldRag:
-        def __call__(self, *, data_source, prompt):
-            raise AssertionError("stale RAG instance was used")
-
-    rag_state.set_rag_instance(
-        OldRag(), ["old.txt"], "gemini:old-model", "gemini:old-embedding"
-    )
     monkeypatch.setattr(tools, "akasha", SimpleNamespace(RAG=FakeRag))
-    monkeypatch.setattr(tools, "_build_rag_data_sources", lambda: ["fresh.txt"])
-
-    response = tools.documents_rag_function("What is covered?")
+    with main.get_connection() as db:
+        cfg = main.load_llm_config(db)
+    response = tools.documents_rag_function("What is covered?", cfg, object())
 
     assert response == "fresh response"
     assert captured["model"] == "openai:gpt-4o-mini"

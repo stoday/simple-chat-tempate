@@ -180,6 +180,9 @@ def score(case, trace, save_answers=False):
     if stages:
         actual.add("sql")
     allowed = expected | ({"schema"} if "sql" in expected else set())
+    # Skill selection is overhead, not evidence that the data tool ran.
+    if "sql" in expected:
+        allowed.add("load_skill")
     route_ok = expected <= actual <= allowed
     if not route_ok:
         errors.append("routing")

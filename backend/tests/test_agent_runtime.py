@@ -23,37 +23,55 @@ def test_document_query_after_restart_uses_context_and_keeps_input_budget(client
 
     load = Mock()
     monkeypatch.setattr(tools, "handle_model", load)
-    monkeypatch.setattr(tools, "load_llm_config", lambda db: {
-        "model_name": "ollama:gemma4:26b", "embedding_model": "ollama:bge-large"})
-    monkeypatch.setattr(tools, "get_rag_instance", lambda **kw: None)
-    monkeypatch.setattr(tools, "_build_rag_data_sources", lambda: ["example.pdf"])
+    config = {"model_name": "ollama:gemma4:26b", "embedding_model": "ollama:bge-large"}
     rag = Mock()
     monkeypatch.setattr(tools.akasha, "RAG", rag)
-    tools.documents_rag_function("文件")
+    tools.documents_rag_function("查文件", config, object())
     kw = rag.call_args.kwargs
     assert kw["model"] is load.return_value.model_copy.return_value
+    assert kw["search_type"] == "bm25"
     assert kw["max_input_tokens"] == 3000
     assert kw["embeddings"] == "ollama:bge-large"
 
 
-def test_skill_selects_only_verified_tables_and_preserves_rules(monkeypatch):
-    from backend import prompt_skills, tools
+def test_native_skill_instructions_are_scoped_to_one_request(client, monkeypatch):
+    from akasha.agent.skills import DynamicSkillMiddleware
+    from langchain.agents import create_agent
+    from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
+    from langchain_core.messages import AIMessage
+    from backend import tools
 
-    full = tools.get_db_table_content()
-    monkeypatch.delenv("HERANCHAT_PROMPT_SKILLS", raising=False)
-    assert prompt_skills.sql_knowledge("退貨單數", full) == full
-    assert not prompt_skills.document_instruction("依《公司政策》回答")
-    monkeypatch.setenv("HERANCHAT_PROMPT_SKILLS", "1")
-    for text, keep, omit in [("退貨單數", "smsrb", "smdob"), ("銷售額", "smdob", "smsrb")]:
-        prompt = prompt_skills.sql_knowledge(text, full)
-        assert prompt.startswith(full.split("[Table]")[0])
-        assert tools.describe_db_schema(keep) in prompt
-        assert tools.describe_db_schema(omit) not in prompt
-    for text in ["退貨和銷售額", "請查客戶銷售額", "wmmta 最新日期", "一般問題"]:
-        assert prompt_skills.sql_knowledge(text, full) == full
-    assert prompt_skills.sql_knowledge("退貨", "incomplete") == "incomplete"
-    assert "documents_rag_tool" in prompt_skills.document_instruction("依《公司政策》回答")
-    assert not prompt_skills.document_instruction("解釋 LEFT JOIN")
+    monkeypatch.setattr(tools.akasha, "agents", lambda **kwargs: kwargs)
+    config = tools.build_agent(stream=True)
+    skills = config["skills"]
+    assert [s.name for s in skills] == ["erp-query"]
+    assert "documents_rag_tool" not in {tool.name for tool in config["tools"]}
+    seen = []
+
+    class Model(FakeMessagesListChatModel):
+        def bind_tools(self, tools, **kwargs):
+            expected = ["load_skill"]
+            if len(seen) == 1:
+                expected.append("database_query_workflow_tool")
+            assert [t.name for t in tools] == expected
+            return self
+
+        def _generate(self, messages, **kwargs):
+            seen.append(messages[0].content)
+            return super()._generate(messages, **kwargs)
+
+    model = Model(responses=[
+        AIMessage(content="", tool_calls=[dict(name="load_skill", id="a",
+                                              args={"reference": "erp-query"})]),
+        AIMessage(content="ok"), AIMessage(content="hello"),
+    ])
+    agent = create_agent(model, middleware=[DynamicSkillMiddleware(skills)])
+    agent.invoke({"messages": [("user", "查銷售額")]})
+    fresh = tools.get_agent(stream=True)
+    assert fresh is not config
+    other = create_agent(model, middleware=[DynamicSkillMiddleware(fresh["skills"])])
+    other.invoke({"messages": [("user", "你好")]})
+    assert [skills[0].instructions.strip() in prompt for prompt in seen] == [False, True, False]
 
 
 @pytest.mark.parametrize("values, empty", [([], True), ([None], True), ([0], False)])

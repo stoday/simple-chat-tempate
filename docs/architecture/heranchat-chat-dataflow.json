@@ -67,7 +67,7 @@
       "id": "agent",
       "type": "backend",
       "label": "Akasha Agent Worker",
-      "sublabel": "history + tools",
+      "sublabel": "預檢 + Agent",
       "stage": 2,
       "row": 0,
       "tag": "ThreadPool",
@@ -98,7 +98,7 @@
       "id": "rag",
       "type": "backend",
       "label": "documents_rag_tool",
-      "sublabel": "Akasha retrieval",
+      "sublabel": "向量比對 + BM25",
       "stage": 3,
       "row": 1,
       "tag": "indexed only"
@@ -282,8 +282,8 @@
       "dot": "violet",
       "title": "工具資料界線",
       "items": [
-        "RAG 僅讀取索引完成且 embedding model 相符的文件",
-        "Text-to-SQL 先驗證計畫與 SQL，最多修復後才查詢 MSSQL"
+        "向量比對命中才執行 RAG，檔案與向量模型須相符",
+        "ERP Skill 載入查詢工具，SQL 最多修正兩次"
       ]
     }
   ]

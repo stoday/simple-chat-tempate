@@ -5226,15 +5226,15 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
         <text data-detail="fine" x="315" y="403" class="t-database" font-size="7" text-anchor="middle">WAL</text>
         </g>
 
-        <g id="node-agent" data-node-id="agent" data-node-label="Akasha Agent Worker" tabindex="0" role="button" aria-label="Focus Akasha Agent Worker, history + tools, 03 / Agent 處理" aria-pressed="false" data-node-kind="backend" data-node-sublabel="history + tools" data-node-tag="ThreadPool" data-node-context="03 / Agent 處理">
-          <title>Akasha Agent Worker · history + tools · 03 / Agent 處理 · ThreadPool</title>
+        <g id="node-agent" data-node-id="agent" data-node-label="Akasha Agent Worker" tabindex="0" role="button" aria-label="Focus Akasha Agent Worker, 預檢 + Agent, 03 / Agent 處理" aria-pressed="false" data-node-kind="backend" data-node-sublabel="預檢 + Agent" data-node-tag="ThreadPool" data-node-context="03 / Agent 處理">
+          <title>Akasha Agent Worker · 預檢 + Agent · 03 / Agent 處理 · ThreadPool</title>
           <rect x="445" y="128" width="170" height="58" rx="6" class="c-mask"/>
           <rect x="445" y="128" width="170" height="58" rx="6" class="c-backend" stroke-width="1.5"/>
           <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(451 134) scale(0.6875)">
             <path d="M6 3 3 8l3 5M10 3l3 5-3 5"/>
           </g>
           <text data-node-label="" data-detail-anchor="" x="530" y="149" class="t-primary" font-size="10" font-weight="600" text-anchor="middle">Akasha Agent Worker</text>
-          <text data-detail="context" x="530" y="165" class="t-muted" font-size="7" text-anchor="middle">history + tools</text>
+          <text data-detail="context" x="530" y="165" class="t-muted" font-size="7" text-anchor="middle">預檢 + Agent</text>
         <text data-detail="fine" x="530" y="175" class="t-backend" font-size="7" text-anchor="middle">ThreadPool</text>
         </g>
 
@@ -5266,15 +5266,15 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
         <text data-detail="fine" x="745" y="175" class="t-external" font-size="7" text-anchor="middle">admin configured</text>
         </g>
 
-        <g id="node-rag" data-node-id="rag" data-node-label="documents_rag_tool" tabindex="0" role="button" aria-label="Focus documents_rag_tool, Akasha retrieval, 04 / 模型與資料來源" aria-pressed="false" data-node-kind="backend" data-node-sublabel="Akasha retrieval" data-node-tag="indexed only" data-node-context="04 / 模型與資料來源">
-          <title>documents_rag_tool · Akasha retrieval · 04 / 模型與資料來源 · indexed only</title>
+        <g id="node-rag" data-node-id="rag" data-node-label="documents_rag_tool" tabindex="0" role="button" aria-label="Focus documents_rag_tool, 向量比對 + BM25, 04 / 模型與資料來源" aria-pressed="false" data-node-kind="backend" data-node-sublabel="向量比對 + BM25" data-node-tag="indexed only" data-node-context="04 / 模型與資料來源">
+          <title>documents_rag_tool · 向量比對 + BM25 · 04 / 模型與資料來源 · indexed only</title>
           <rect x="689" y="242" width="112" height="58" rx="6" class="c-mask"/>
           <rect x="689" y="242" width="112" height="58" rx="6" class="c-backend" stroke-width="1.5"/>
           <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(695 248) scale(0.6875)">
             <path d="M6 3 3 8l3 5M10 3l3 5-3 5"/>
           </g>
           <text data-node-label="" data-detail-anchor="" x="745" y="263" class="t-primary" font-size="9.6" font-weight="600" text-anchor="middle">documents_rag_tool</text>
-          <text data-detail="context" x="745" y="279" class="t-muted" font-size="7" text-anchor="middle">Akasha retrieval</text>
+          <text data-detail="context" x="745" y="279" class="t-muted" font-size="7" text-anchor="middle">向量比對 + BM25</text>
         <text data-detail="fine" x="745" y="289" class="t-backend" font-size="7" text-anchor="middle">indexed only</text>
         </g>
 
@@ -5638,8 +5638,8 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
           <h3>工具資料界線</h3>
         </div>
         <ul>
-          <li>&bull; RAG 僅讀取索引完成且 embedding model 相符的文件</li>
-          <li>&bull; Text-to-SQL 先驗證計畫與 SQL，最多修復後才查詢 MSSQL</li>
+          <li>&bull; 向量比對命中才執行 RAG，檔案與向量模型須相符</li>
+          <li>&bull; ERP Skill 載入查詢工具，SQL 最多修正兩次</li>
         </ul>
       </div>
     </div>
