@@ -29,6 +29,15 @@ U03 和 U06 需要先完成 A03。U04 的附件供該次對話使用，不會自
 
 ## 程式交接
 
-需要列印時可下載 [31 頁簡報 PDF](HeranChat-Handover-v1.10.0.pdf)。
+開啟 [HTML 簡報](HeranChat-Handover.html) 或下載 [35 頁簡報 PDF](HeranChat-Handover-v1.10.0.pdf)。完整原始碼連結需保留專案目錄結構。
 
-開啟 [HTML 簡報](HeranChat-Handover.html)。第 2–8 頁介紹安裝與部署，第 9–16 頁說明架構和 Akasha，第 17–20 頁示範 RAG，第 21–24 頁介紹 ERP Skill，第 25–31 頁說明 SQL、測試與驗收。完整原始碼連結需保留專案目錄結構。
+| 頁次 | 主題 |
+|---|---|
+| 2–3 | 系統架構與查詢流程 |
+| 4–8 | 開發環境、本機安裝及連線測試 |
+| 9–10 | Windows 11 安裝 Docker Desktop，或 CentOS Stream 9 安裝 Docker Engine |
+| 11–12 | Compose 部署新站及舊站索引遷移 |
+| 13–20 | 模組、串流與 Akasha |
+| 21–24 | RAG 文件檢索 |
+| 25–28 | ERP Skill |
+| 29–35 | SQL、測試與驗收 |
