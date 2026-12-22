@@ -3,7 +3,9 @@ import akasha
 import akasha.agent.agent_tools as at
 from akasha.helper import handle_model
 from calendar import monthrange
+from concurrent.futures import Future
 from contextvars import ContextVar
+from dataclasses import dataclass, field
 from .rag_state import get_rag_data_sources, get_rag_instance
 import pandas as pd
 import os
@@ -20,11 +22,18 @@ import rich
 import traceback
 from .database import get_connection, load_llm_config
 from .rag_library import get_searchable_rag_sources
-from .sql_workflow import run_sql_workflow
+from .sql_workflow import can_repair_sql, run_sql_workflow
+from .prompt_skills import sql_knowledge
 
 
-sql_workflow_user_question: ContextVar[str | None] = ContextVar(
-    "sql_workflow_user_question", default=None
+@dataclass
+class SqlReply:
+    question: str
+    results: dict[str, Future[str]] = field(default_factory=dict)
+
+
+sql_reply: ContextVar[SqlReply | None] = ContextVar(
+    "sql_reply", default=None
 )
 python_reply_output_dir: ContextVar[Path | None] = ContextVar(
     "python_reply_output_dir", default=None
@@ -240,7 +249,7 @@ def upload_file_qa(file_paths: str, question: str) -> str:
         db.close()
 
     ask_obj = akasha.ask(
-        model=cfg["model_name"],
+        model=_configured_agent_model(cfg),
         temperature=cfg["temperature"],
         max_input_tokens=cfg["max_input_tokens"],
         max_output_tokens=cfg["max_output_tokens"],
@@ -285,21 +294,25 @@ def load_mssql_config_from_db():
             pass
 
 
-def _sql_tool_result(*, ok, message=None, result_markdown=None, error_type=None):
+def _sql_tool_result(*, ok, message=None, result_markdown=None, error_type=None, retryable=False,
+                     row_count=None, no_data=False):
     """Return a machine-readable result that the agent can explain to users."""
     payload = {"ok": ok}
     if ok:
         payload["result_markdown"] = result_markdown or ""
+        if row_count is not None:
+            payload.update(row_count=row_count, no_data=no_data)
     else:
         payload.update(
             {
                 "error_type": error_type or "SQLQueryError",
                 "message": message or "Unknown SQL query error",
-                "retryable": False,
+                "retryable": retryable,
                 "instruction": (
-                    "Explain this failure to the user in plain language. "
-                    "Do not guess SQL identifiers or retry the query unless "
-                    "the user or a verified schema provides a correction."
+                    "Correct the SQL using the verified schema before trying again."
+                    if retryable else
+                    "Explain this failure in plain language. Do not repeat or "
+                    "rephrase this query until the user provides a correction."
                 ),
             }
         )
@@ -363,10 +376,24 @@ def execute_sql_query(query):
         # 建立與 SQL Server 的連線
         sqlserver_conn.autocommit = True  # 確保自動提交
 
-        outcome = pd.read_sql_query(query, sqlserver_conn)
+        try:
+            outcome = pd.read_sql_query(query, sqlserver_conn)
+        except (pyodbc.Error, pd.errors.DatabaseError) as exc:
+            # pandas wraps ODBC errors and prefixes the message with the full SQL.
+            # Classify the driver diagnostic, never words in the submitted query.
+            driver = exc.__cause__ if isinstance(exc.__cause__, pyodbc.Error) else exc
+            return _sql_tool_result(
+                ok=False,
+                error_type=type(driver).__name__,
+                message=str(driver),
+                retryable=isinstance(driver, pyodbc.Error) and can_repair_sql(str(driver)),
+            )
         # 將結果轉為 markdown 格式
         result_markdown = outcome.to_markdown(index=False, tablefmt="pipe")
-        return _sql_tool_result(ok=True, result_markdown=result_markdown)
+        return _sql_tool_result(
+            ok=True, result_markdown=result_markdown, row_count=len(outcome),
+            no_data=outcome.empty or bool(outcome.isna().all().all()),
+        )
 
     except Exception as e:
         print(traceback.format_exc())
@@ -408,7 +435,13 @@ def revising_prompt_tool(prompt):
   - 轉換後的需求: 請查詢資料庫中過去三個月的銷售資料，找出銷售次數最多的前十名產品，並回傳其品名。
 
   '''
+  db = get_connection()
+  try:
+    cfg = load_llm_config(db)
+  finally:
+    db.close()
   revisor = akasha.ask(
+    model=context_model(cfg["model_name"], temperature=1.0, max_output_tokens=8192),
     temperature=1.0,
     verbose=True,
     max_input_tokens=1048576,
@@ -454,20 +487,23 @@ def _call_sql_stage_agent(agent, prompt: str) -> str:
     return str(result)
 
 
-def _configured_agent_model(cfg: dict):
-    model_name = cfg["model_name"]
-    provider, _, model_spec = model_name.lower().partition(":")
-    family = model_spec.rsplit("@", 1)[-1].partition(":")[0]
-    if provider != "ollama" or family != "gemma4":
-        return model_name
+OLLAMA_CONTEXT = 32_768
 
-    # The verified schema exceeds the automatic 4K context on an L4. Use the
-    # same context in chat and SQL so Ollama can reuse the loaded model.
+
+def context_model(model_name: str, *, temperature=0.0, max_output_tokens=1024):
+    """Keep Akasha's task defaults separate from Ollama's runner context."""
+    if not model_name.lower().startswith("ollama:"):
+        return model_name
     return handle_model(
         model_name,
-        temperature=cfg["temperature"],
-        max_output_tokens=cfg["max_output_tokens"],
-    ).model_copy(update={"num_ctx": 32_768})
+        temperature=temperature,
+        max_output_tokens=max_output_tokens,
+    ).model_copy(update={"num_ctx": OLLAMA_CONTEXT})
+
+
+def _configured_agent_model(cfg: dict):
+    return context_model(cfg["model_name"], temperature=cfg["temperature"],
+                         max_output_tokens=cfg["max_output_tokens"])
 
 
 def _build_sql_stage_agent(cfg: dict, system_prompt: str):
@@ -557,10 +593,41 @@ ORDER BY sales_amount DESC, d.smdob_itemno;"""
     return plan, sql
 
 
+_MULTI_QUERY = re.compile(
+    r"分別|各自|並列|另外|比較|對比|相比|同時查|還有|另查|再查|[、；;]|[?？]\s*\S|"
+    r"[與及和](?!\s*(?:金額|品名|名稱|料號|編號)[。？?\s]*$)|"
+    r"[，,。\n]\s*(?:\d{4}年|查|請查|再|退貨|銷售|業績)|"
+    r"\b(?:and|compare|versus|separately)\b", re.I
+)
+
+
 def database_query_function(question: str) -> str:
     """Run a database question through the staged SQL workflow."""
-    original_question = sql_workflow_user_question.get() or question
+    reply = sql_reply.get()
+    original_question = reply.question if reply else question
     monthly_query = _monthly_product_sales_query(original_question)
+    if reply is None:
+        return _run_database_query(question, original_question, monthly_query)
+
+    # A tool rewrite must not turn one request into a series of looser queries.
+    # Keep independent subquestions distinct for multi-part requests.
+    key = re.sub(r"\s+", " ", question).strip().rstrip("？?。")
+    if monthly_query or not _MULTI_QUERY.search(original_question):
+        key = original_question
+    pending = Future()
+    existing = reply.results.setdefault(key, pending)
+    if existing is not pending:
+        return existing.result()
+    try:
+        result = _run_database_query(question, original_question, monthly_query)
+    except BaseException as exc:
+        pending.set_exception(exc)
+        raise
+    pending.set_result(result)
+    return result
+
+
+def _run_database_query(question: str, original_question: str, monthly_query) -> str:
     db = get_connection()
     try:
         cfg = load_llm_config(db)
@@ -569,7 +636,8 @@ def database_query_function(question: str) -> str:
 
     reference_date = datetime.now(timezone(timedelta(hours=8))).date()
     knowledge = get_db_table_content()
-    shared_prompt = f"Verified HERAN database knowledge:\n{knowledge}\n\n"
+    selected = sql_knowledge(original_question + "\n" + question, knowledge)
+    shared_prompt = f"Verified HERAN database knowledge:\n{selected}\n\n"
     plan_system_prompt = shared_prompt + """
 You are the Query Plan stage for read-only HERAN SQL Server queries.
 Return exactly one JSON object.
@@ -660,7 +728,7 @@ aggregate with a clear alias, directly from the planned base table. Include
 any planned joins and WHERE filters. Omit CTEs, TOP, GROUP BY, HAVING,
 window functions and ORDER BY.
 """
-    repair_system_prompt = shared_prompt + """
+    repair_system_prompt = "Verified HERAN database knowledge:\n" + knowledge + "\n\n" + """
 You are the SQL repair stage for a SQL Server database assistant.
 Return one SQL Server SELECT query as plain text, with optional CTEs. Fix the
 listed issues while retaining the validated metric, dates, filters, entity
@@ -752,14 +820,7 @@ Output only the corrected SQL query, without a description of the changes.
             reference_date=reference_date,
         )
     except Exception as exc:
-        return json.dumps(
-            {
-                "ok": False,
-                "error_type": type(exc).__name__,
-                "message": str(exc),
-            },
-            ensure_ascii=False,
-        )
+        return _sql_tool_result(ok=False, error_type=type(exc).__name__, message=str(exc))
 
     payload = {
         "ok": True,
@@ -769,7 +830,13 @@ Output only the corrected SQL query, without a description of the changes.
         **dict(result.execution),
     }
     chart_request = _CHART_REQUEST.search(original_question)
-    if payload["ok"] and payload.get("result_markdown") and chart_request and not chart_request["negated"]:
+    if payload.get("no_data"):
+        payload.update(
+            retryable=False,
+            instruction="查詢已完成，指定條件下查無資料。直接說明，不能推論為零或改寫條件重查。"
+                        "略過依賴此資料的圖表，仍需完成使用者要求的其他獨立任務，例如網路搜尋。",
+        )
+    elif payload["ok"] and payload.get("result_markdown") and chart_request and not chart_request["negated"]:
         payload["instruction"] = (
             "資料已查詢成功。若 result_markdown 有資料列，接下來請用這些實際資料呼叫 exec_python_code 產出 PNG。"
             "若沒有資料列，請直接說明。"
@@ -1038,7 +1105,7 @@ def documents_rag_function(query: str) -> str:
     if ak is None:
         ak = akasha.RAG(
             embeddings=cfg["embedding_model"],
-            model=cfg["model_name"],
+            model=context_model(cfg["model_name"]),
             max_input_tokens=3000,
             keep_logs=True,
             verbose=True,
@@ -1061,7 +1128,7 @@ def chain_of_thought(query: str) -> str:
         db.close()
         
     ak = akasha.ask(
-        model=cfg["model_name"],
+        model=_configured_agent_model(cfg),
         temperature=cfg["temperature"],
         max_input_tokens=cfg["max_input_tokens"],
         max_output_tokens=cfg["max_output_tokens"],
@@ -1088,7 +1155,8 @@ chain_of_thought_tool = akasha.create_tool(
 _CHAT_ROUTING_PROMPT = (
     "先根據使用者需要的資訊選擇工具。查禾聯 ERP 的實際數據、彙總或報表時，"
     "直接使用 database_query_workflow_tool。這個工具已內建資料表與欄位定義，"
-    "可以用使用者原問句完成查詢。同一批資料查詢成功一次即可。"
+    "使用完整原問句。同一批資料只查一次。若 ok=false 且 retryable=false，說明失敗原因，不要改寫問題重查。"
+    "no_data=true 是查詢完成，請明確回覆查無資料，不得重查或補造數字。其他獨立任務仍須完成。"
     "內部銷售問題未寫公司名時，預設指禾聯。"
     "get_db_table_content 專用於資料表用途、欄位名稱及型別這類結構問題。"
     "問公司文件、規章或作業流程時，使用可用的公司文件工具。"

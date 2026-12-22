@@ -10,6 +10,13 @@ from backend.tests.conftest import client
 from backend.tests.utils import login_user, register_user
 
 
+def test_heartbeat_does_not_extend_evaluation_deadline(monkeypatch):
+    monkeypatch.setattr(ev.time, "monotonic", lambda: 10)
+    with pytest.raises(TimeoutError):
+        list(ev.frames([": keep-alive", ""], deadline=10))
+    assert list(ev.frames([": keep-alive", "", "data: {}", ""], deadline=11)) == [{}]
+
+
 def test_real_api_with_isolated_agent(client):
     register_user(client, "evaluation@example.com", "fixture-only", "Evaluation")
     token = login_user(client, "evaluation@example.com", "fixture-only")
@@ -81,7 +88,9 @@ def test_png_and_sources_are_separate_checks():
 def test_live_resume_without_reposting(monkeypatch):
     requests = []
     clock = [1]
-    monkeypatch.setattr(ev, "time", type("Clock", (), {"monotonic": lambda: clock[0]}))
+    monkeypatch.setattr(ev, "time", type("Clock", (), {
+        "monotonic": lambda: clock[0], "sleep": lambda seconds: None,
+    }))
 
     def handle(request):
         requests.append(request.url.path)

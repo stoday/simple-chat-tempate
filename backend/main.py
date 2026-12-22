@@ -44,13 +44,17 @@ from .streaming_events import (
 import akasha
 from akasha.helper import call_model, handle_embeddings, handle_model
 from .tools import (
+    context_model,
+    _build_rag_data_sources,
     clear_agent_cache,
     get_agent,
     python_reply_output_dir,
     reset_sql_workflow_progress_sink,
     set_sql_workflow_progress_sink,
-    sql_workflow_user_question,
+    SqlReply,
+    sql_reply,
 )
+from .prompt_skills import document_instruction
 
 load_dotenv()
 
@@ -708,7 +712,7 @@ def _generate_conversation_title(content: str) -> str:
             db.close()
         
         ask_obj = akasha.ask(
-            model=cfg["model_name"],
+            model=context_model(cfg["model_name"], temperature=cfg["temperature"], max_output_tokens=1000),
             temperature=cfg["temperature"],
             max_output_tokens=1000,
             verbose=True
@@ -759,7 +763,7 @@ def _run_reply_worker(
             progress_token = set_sql_workflow_progress_sink(
                 lambda event: result_queue.put(("event", ("workflow_stage", event)))
             )
-            question_token = sql_workflow_user_question.set(content)
+            reply_token = sql_reply.set(SqlReply(content))
             try:
                 reply_payload = build_reply(
                     content,
@@ -772,7 +776,7 @@ def _run_reply_worker(
                     result_queue,
                 )
             finally:
-                sql_workflow_user_question.reset(question_token)
+                sql_reply.reset(reply_token)
                 reset_sql_workflow_progress_sink(progress_token)
             result_queue.put(("ok", reply_payload))
         finally:
@@ -1212,6 +1216,10 @@ def build_reply(
     # 確保系統提示語包含檔案問答工具的使用說明
     if "upload_file_qa_tool" not in admin_system_prompt:
         admin_system_prompt += "\n\n重要：當使用者詢問有關上傳檔案（或歷史檔案）的內容、總結或細節時，請務必使用 `upload_file_qa_tool` 工具，並從「上傳檔案資訊」節點中取得對應的檔案完整路徑作為輸入。"
+
+    instruction = document_instruction(text)
+    if instruction and _build_rag_data_sources():
+        admin_system_prompt += instruction
 
     prompt = f'''
 # 歷史對話紀錄
@@ -1890,7 +1898,7 @@ def index_rag_files(
     try:
         ak = akasha.RAG(
             embeddings=cfg["embedding_model"],
-            model=cfg["model_name"],
+            model=context_model(cfg["model_name"]),
             max_input_tokens=3000,
             keep_logs=True,
             verbose=True)
@@ -1915,7 +1923,7 @@ def index_rag_files(
         )
         try:
             summarizer = akasha.summary(
-                model=cfg["model_name"],
+                model=context_model(cfg["model_name"]),
                 sum_type="map_reduce",
                 chunk_size=1000,
                 sum_len=100,
@@ -2205,11 +2213,10 @@ def test_llm_model(
     config = load_llm_config(db)
 
     def operation():
-        model = handle_model(
-            payload.model_name,
-            temperature=config["temperature"],
-            max_output_tokens=config["max_output_tokens"],
-        )
+        options = dict(temperature=config["temperature"], max_output_tokens=config["max_output_tokens"])
+        model = context_model(payload.model_name, **options)
+        if isinstance(model, str):
+            model = handle_model(model, **options)
         return call_model(model, "測試")
 
     response, error = _run_provider_test(operation)
@@ -2270,6 +2277,9 @@ def list_conversations(
     return [row_to_conversation(row) for row in rows]
 
 
+SSE_HEARTBEAT_SECONDS = 15
+
+
 @app.get("/api/messages/{message_id}/stream")
 async def stream_message(
     message_id: int,
@@ -2293,7 +2303,14 @@ async def stream_message(
             while True:
                 event_conn = get_connection()
                 try:
+                    # Read status first: a terminal transition commits its event
+                    # in the same transaction. Never skip a concurrent final event.
+                    state = event_conn.execute(
+                        "SELECT status FROM message WHERE id = ?", (message_id,)
+                    ).fetchone()
                     replay = list_events(event_conn, message_id, last_sequence)
+                    if not replay and (not state or state["status"] != "pending"):
+                        return
                 finally:
                     event_conn.close()
                 for event in replay:
@@ -2302,8 +2319,14 @@ async def stream_message(
                     if event["type"] in TERMINAL_EVENT_TYPES:
                         return
 
-                event = await asyncio.wait_for(subscriber.get(), timeout=60.0)
-                if event["sequence"] <= last_sequence:
+                try:
+                    event = await asyncio.wait_for(subscriber.get(), timeout=SSE_HEARTBEAT_SECONDS)
+                except asyncio.TimeoutError:
+                    # SSE comments keep proxies alive without consuming a sequence.
+                    yield ": keep-alive\n\n"
+                    continue
+                # On a gap, replay committed events in order on the next iteration.
+                if event["sequence"] != last_sequence + 1:
                     continue
                 last_sequence = event["sequence"]
                 yield encode_sse(event)

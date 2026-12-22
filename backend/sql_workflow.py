@@ -466,6 +466,30 @@ def _execution_mapping(value: Any) -> Mapping[str, Any]:
     return {"ok": False, "message": "SQL executor returned an unsupported result"}
 
 
+def can_repair_sql(message: str) -> bool:
+    """Only rewrite known query errors. SQLSTATE 42000 also covers permissions."""
+    if re.search(
+        r"\b(?:08\w{3}|28000|HYT0[01]|IM00\d|timeout|permission|denied|login|connection)\b"
+        r"|timed out|access denied|逾時|連線失敗|權限不足",
+        message, re.I,
+    ):
+        return False
+    return bool(re.search(
+        r"\b(?:42S22|42S02|S0022|S0002|invalid column|invalid object name|"
+        r"ambiguous column|incorrect syntax|syntax error|could not be bound|"
+        r"not contained in either an aggregate function or the GROUP BY clause)\b"
+        r"|\((?:102|156|207|208|209|4104|8120)\)|無效的資料行名稱|無效的物件名稱|語法不正確",
+        message, re.I,
+    ))
+
+
+def _candidate_key(sql: str) -> tuple[str, ...]:
+    # Ignore formatting, but preserve quoted values (including case and spaces).
+    tokens = re.findall(r"""'(?:''|[^'])*'|"(?:""|[^"])*"|\[(?:\]\]|[^\]])*\]|\w+|[^\s]""",
+                        sql.rstrip().rstrip(";"))
+    return tuple(t if t.startswith(("'", '"', "[")) else t.lower() for t in tokens)
+
+
 def run_sql_workflow(
     question: str,
     *,
@@ -503,45 +527,43 @@ def run_sql_workflow(
     sql = _clean_sql_candidate(sql_agent(question, plan, knowledge))
     emit_stage("sql_generation", "completed")
     repair_attempts = 0
+    seen_sql = {_candidate_key(sql)}
+    failures: set[frozenset[str]] = set()
 
     while True:
-        sql_issues = validate_sql(sql, plan)
-        if sql_issues:
-            emit_stage("validation", "failed", issue_count=len(sql_issues))
-            if repair_attempts >= max_repair_attempts:
-                emit_stage("repair", "failed", attempt=repair_attempts + 1)
-                raise SqlWorkflowError("SQL validation failed: " + "; ".join(sql_issues))
-            repair_attempts += 1
-            emit_stage("repair", "started", attempt=repair_attempts)
-            sql = _clean_sql_candidate(repair_agent(sql, plan, sql_issues, knowledge))
-            emit_stage("repair", "completed", attempt=repair_attempts)
-            continue
+        issues = validate_sql(sql, plan)
+        if issues:
+            emit_stage("validation", "failed", issue_count=len(issues))
+            reason = "SQL validation failed: " + "; ".join(issues)
+        else:
+            emit_stage("validation", "passed")
+            emit_stage("execution", "started")
+            execution = _execution_mapping(execute_sql(sql))
+            if execution.get("ok") is True:
+                emit_stage("execution", "completed")
+                emit_stage("result_validation", "completed")
+                return SqlWorkflowResult(plan, sql, execution, repair_attempts)
 
-        emit_stage("validation", "passed")
-        emit_stage("execution", "started")
-        execution = _execution_mapping(execute_sql(sql))
-        if execution.get("ok") is True:
-            emit_stage("execution", "completed")
-            emit_stage("result_validation", "completed")
-            return SqlWorkflowResult(plan, sql, execution, repair_attempts)
+            emit_stage("execution", "failed")
+            message = str(execution.get("message") or execution.get("error") or "Unknown error")
+            reason = "SQL execution failed: " + message
+            if execution.get("retryable") is False or not can_repair_sql(message):
+                raise SqlWorkflowError(reason)
+            issues = [reason]
 
-        error_message = str(
-            execution.get("message")
-            or execution.get("error")
-            or "SQL execution failed"
-        )
-        emit_stage("execution", "failed")
-        if repair_attempts >= max_repair_attempts:
-            emit_stage("repair", "failed", attempt=repair_attempts + 1)
-            raise SqlWorkflowError("SQL execution failed: " + error_message)
+        signature = frozenset(issues)
+        if repair_attempts >= max_repair_attempts or signature in failures:
+            raise SqlWorkflowError(reason)
+        failures.add(signature)
         repair_attempts += 1
         emit_stage("repair", "started", attempt=repair_attempts)
-        sql = _clean_sql_candidate(
-            repair_agent(
-                sql,
-                plan,
-                [f"SQL execution failed: {error_message}"],
-                knowledge,
-            )
-        )
+        try:
+            sql = _clean_sql_candidate(repair_agent(sql, plan, issues, knowledge))
+            key = _candidate_key(sql)
+            if not key or key in seen_sql:
+                raise SqlWorkflowError("Repair produced no new SQL. " + reason)
+        except Exception:
+            emit_stage("repair", "failed", attempt=repair_attempts)
+            raise
+        seen_sql.add(key)
         emit_stage("repair", "completed", attempt=repair_attempts)

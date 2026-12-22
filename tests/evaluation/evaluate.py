@@ -59,9 +59,11 @@ def select(rows, ids, groups):
     return selected
 
 
-def frames(lines):
+def frames(lines, deadline=None):
     data = []
     for line in lines:
+        if deadline is not None and time.monotonic() >= deadline:
+            raise TimeoutError
         if line.startswith("data:"):
             data.append(line[5:].lstrip())
         elif not line and data:
@@ -79,7 +81,9 @@ def live_case(client, case, timeout):
     first = None
     error = None
     # Resume only the GET. Reposting the question can trigger a second SQL query.
-    for _ in range(3):
+    for attempt in range(11):
+        if attempt:
+            time.sleep(min(0.25 * 2 ** (attempt - 1), 4, max(0, timeout - (time.monotonic() - start))))
         remaining = timeout - (time.monotonic() - start)
         if remaining <= 0:
             error = "timeout"
@@ -89,7 +93,7 @@ def live_case(client, case, timeout):
                                params={"after_sequence": len(events)},
                                headers={"Accept": "text/event-stream"}, timeout=remaining) as stream:
                 stream.raise_for_status()
-                for event in frames(stream.iter_lines()):
+                for event in frames(stream.iter_lines(), start + timeout):
                     elapsed = time.monotonic() - start
                     if elapsed > timeout:
                         raise TimeoutError

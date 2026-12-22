@@ -94,7 +94,9 @@ const parseFrame = (frame) => {
 
 export async function* readSseEvents(response) {
   if (!response.ok) {
-    throw new Error(`Agent stream 要求失敗，狀態碼：${response.status}`)
+    const error = new Error(`Agent stream 要求失敗，狀態碼：${response.status}`)
+    error.permanent = [400, 401, 403, 404, 410, 422].includes(response.status)
+    throw error
   }
   if (!response.body) {
     throw new Error('Agent stream 回應沒有可讀取的內容。')
@@ -104,28 +106,47 @@ export async function* readSseEvents(response) {
   const decoder = new TextDecoder()
   let buffer = ''
 
-  while (true) {
-    const { value, done } = await reader.read()
-    buffer += decoder.decode(value || new Uint8Array(), { stream: !done })
+  try {
+    while (true) {
+      const { value, done } = await readWithTimeout(reader)
+      buffer += decoder.decode(value || new Uint8Array(), { stream: !done })
 
-    let boundary = FRAME_BOUNDARY.exec(buffer)
-    while (boundary) {
-      const frame = buffer.slice(0, boundary.index)
-      buffer = buffer.slice(boundary.index + boundary[0].length)
-      const event = parseFrame(frame)
-      if (event) yield event
-      boundary = FRAME_BOUNDARY.exec(buffer)
+      let boundary = FRAME_BOUNDARY.exec(buffer)
+      while (boundary) {
+        const frame = buffer.slice(0, boundary.index)
+        buffer = buffer.slice(boundary.index + boundary[0].length)
+        const event = parseFrame(frame)
+        if (event) yield event
+        boundary = FRAME_BOUNDARY.exec(buffer)
+      }
+
+      if (done) break
     }
-
-    if (done) break
+  } finally {
+    // A sequence gap or early return must release the previous subscription.
+    reader.cancel().catch(() => {})
+    reader.releaseLock()
   }
-
-  if (buffer.trim()) {
-    const event = parseFrame(buffer)
-    if (event) yield event
-  }
+  // Discard partial frames on EOF. Resume from the last complete SSE event.
 }
 
+
+async function readWithTimeout(reader) {
+  // Three missed 15s heartbeats indicate a stalled connection.
+  let timer
+  try {
+    return await Promise.race([
+      reader.read(),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => {
+          reject(new Error('串流連線逾時。'))
+        }, 45000)
+      })
+    ])
+  } finally {
+    clearTimeout(timer)
+  }
+}
 
 export async function* streamAgentEvents({
   url,
@@ -136,13 +157,27 @@ export async function* streamAgentEvents({
 }) {
   const separator = url.includes('?') ? '&' : '?'
   const requestUrl = `${url}${separator}after_sequence=${Math.max(0, afterSequence)}`
-  const response = await fetchImpl(requestUrl, {
-    method: 'GET',
-    headers: {
-      Authorization: `Bearer ${token}`,
-      Accept: 'text/event-stream'
-    },
-    signal
-  })
-  yield* readSseEvents(response)
+  const request = new AbortController()
+  const stop = () => request.abort()
+  if (signal?.aborted) return
+  signal?.addEventListener('abort', stop, { once: true })
+  const timer = setTimeout(stop, 45000)
+  try {
+    const response = await fetchImpl(requestUrl, {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Accept: 'text/event-stream'
+      },
+      signal: request.signal
+    })
+    clearTimeout(timer)
+    yield* readSseEvents(response)
+  } catch (error) {
+    if (request.signal.aborted && !signal?.aborted) throw new Error('串流連線逾時。')
+    throw error
+  } finally {
+    clearTimeout(timer)
+    signal?.removeEventListener('abort', stop)
+  }
 }

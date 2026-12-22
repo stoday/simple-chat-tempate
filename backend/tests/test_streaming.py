@@ -16,7 +16,7 @@ from .utils import (
 def _parse_sse(body: str) -> list[dict]:
     events = []
     for frame in body.replace("\r\n", "\n").split("\n\n"):
-        if not frame.strip():
+        if not frame.strip() or frame.startswith(":"):
             continue
         fields = {}
         for line in frame.splitlines():
@@ -377,6 +377,73 @@ def test_sql_workflow_stage_events_are_streamed_through_existing_sse_contract(
         "stage": "planning",
         "status": "started",
     }
+
+
+def test_idle_heartbeat_is_not_an_event_or_a_second_generation(client, monkeypatch):
+    from backend import main
+
+    calls = []
+
+    def slow_agent(**kwargs):
+        calls.append(1)
+        time.sleep(0.25)
+        yield {"type": "answer", "data": "完成"}
+
+    monkeypatch.setattr(main, "SSE_HEARTBEAT_SECONDS", 0.02)
+    monkeypatch.setattr(main, "get_agent", lambda **kwargs: slow_agent)
+    _, _, _, token = bootstrap_admin_and_user(client)
+    cid = create_conversation(client, token, "Idle")
+    reply = client.post("/api/messages", headers=auth_header(token),
+                        data={"conversation_id": str(cid), "content": "測試"}).json()["reply"]
+    url = f"/api/messages/{reply['id']}/stream"
+    body = client.get(url, headers=auth_header(token)).text
+    assert ": keep-alive\n\n" in body
+    events = _parse_sse(body)
+    assert [e["id"] for e in events] == list(range(1, len(events) + 1))
+    assert events[-1]["data"]["type"] == "done"
+    replay = client.get(url + "?after_sequence=1", headers=auth_header(token))
+    assert _parse_sse(replay.text) == events[1:]
+    assert not client.get(url + f"?after_sequence={len(events)}", headers=auth_header(token)).text
+    assert calls == [1]
+    assert reply["id"] not in main.active_streams
+
+
+def test_duplicate_sql_tool_calls_are_isolated_per_reply(client, monkeypatch):
+    from backend import main, tools
+
+    question = "哪個銷路最好？從 2025 年 11 月份來看"
+    executions, results = [], []
+
+    def execute(sql):
+        executions.append(sql)
+        if len(executions) == 1:
+            return {"ok": False, "retryable": False, "message": "login failed"}
+        return {"ok": True, "result_markdown": "recovered"}
+
+    class ChatAgent:
+        def __call__(self, **kwargs):
+            for text in [question, question + "  "]:
+                results.append(json.loads(tools.database_query_function(text)))
+            yield {"type": "answer", "data": "Done"}
+
+    monkeypatch.setattr(main, "get_agent", lambda **_: ChatAgent())
+    monkeypatch.setattr(tools, "execute_sql_query", execute)
+    _, _, _, token = bootstrap_admin_and_user(client)
+    conversation_id = create_conversation(client, token, "Repeated SQL")
+    for _ in range(2):
+        response = client.post(
+            "/api/messages", headers=auth_header(token),
+            data={"content": question, "conversation_id": str(conversation_id)},
+        )
+        mid = response.json()["reply"]["id"]
+        stream = client.get(f"/api/messages/{mid}/stream", headers=auth_header(token))
+        stages = [e["data"]["payload"] for e in _parse_sse(stream.text)
+                  if e["data"]["type"] == "workflow_stage"]
+        assert sum(s["stage"] == "planning" and s["status"] == "started" for s in stages) == 1
+    assert len(executions) == 2
+    assert [r["ok"] for r in results] == [False, False, True, True]
+    assert results[0]["retryable"] is False
+    assert results[3]["result_markdown"] == "recovered"
 
 
 def test_monthly_product_sales_uses_original_chat_question(client, monkeypatch):

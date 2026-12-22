@@ -43,6 +43,40 @@ def test_index_and_query_follow_installed_akasha_rag_interface(client, monkeypat
     assert rag.call_args.kwargs["data_source"]
 
 
+def test_ollama_index_summary_and_admin_probe_share_context(client, monkeypatch):
+    from unittest.mock import Mock
+    from backend import main, tools
+
+    headers = _admin_headers(client)
+    model_name = "ollama:qwen3:8b"
+    response = client.patch("/api/admin/llm-config", headers=headers,
+                            json={"model_name": model_name, "embedding_model": "ollama:bge-large"})
+    assert response.status_code == 200
+    load = Mock()
+    monkeypatch.setattr(tools, "handle_model", load)
+    adapter = Mock()
+    adapter.RAG.return_value.return_value = "ok"
+    adapter.summary.return_value.return_value = "摘要"
+    monkeypatch.setattr(main, "akasha", adapter)
+    chat = load.return_value.model_copy.return_value
+    probe = Mock(return_value="ok")
+    monkeypatch.setattr(main, "call_model", probe)
+    assert client.post("/api/admin/llm-config/test", headers=headers,
+                       json={"model_name": model_name}).json()["ok"]
+    probe.assert_called_once_with(chat, "測試")
+    uploaded = client.post("/api/admin/rag-files", headers=headers,
+                           files={"files": ("demo.txt", b"sample", "text/plain")})
+    assert uploaded.status_code == 201
+    indexed = client.post("/api/admin/rag-files/index", headers=headers, json={})
+    assert indexed.status_code == 200, indexed.text
+    assert adapter.RAG.call_args.kwargs["model"] is chat
+    assert adapter.summary.call_args.kwargs["model"] is chat
+    assert adapter.summary.call_args.kwargs["max_input_tokens"] == 8000
+    assert load.return_value.model_copy.call_count == 3
+    for call in load.return_value.model_copy.call_args_list:
+        assert call.kwargs == {"update": {"num_ctx": 32768}}
+
+
 def test_build_index_uses_configured_models_and_persists_success(
     client: TestClient, monkeypatch
 ):

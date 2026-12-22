@@ -550,7 +550,9 @@ export const useChatStore = defineStore('chat', () => {
             const liveBucket = messagesMap.value[conversationId]
             const index = liveBucket?.findIndex((message) => message.id === streamKey) ?? -1
             if (index < 0) return
+            const previous = liveBucket[index].lastSequence || 0
             liveBucket[index] = applyAgentEvent(liveBucket[index], event)
+            if (liveBucket[index].lastSequence > previous) retryCount = 0
             if (event.type === 'conversation_title' && event.payload?.conversation_title) {
               updateConversationTitle(conversationId, event.payload.conversation_title)
             }
@@ -572,15 +574,15 @@ export const useChatStore = defineStore('chat', () => {
         } catch (streamError) {
           if (controller.signal.aborted || streamError?.name === 'AbortError') return
           retryCount += 1
-          if (retryCount > 3) throw streamError
+          if (retryCount > 6 || streamError.permanent) throw streamError
           if (!(streamError instanceof AgentStreamGapError)) {
-            await new Promise((resolve) => setTimeout(resolve, 250 * (2 ** (retryCount - 1))))
+            await new Promise((resolve) => setTimeout(resolve, Math.min(4000, 250 * (2 ** (retryCount - 1)))))
           }
         }
       }
     } catch (streamError) {
       error.value = streamError?.message || 'Agent stream 失敗。'
-      schedulePendingRefresh(conversationId)
+      if (!streamError.permanent) schedulePendingRefresh(conversationId)
     } finally {
       if (activeStreamControllers.get(streamKey) === controller) {
         activeStreamControllers.delete(streamKey)

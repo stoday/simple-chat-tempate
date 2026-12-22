@@ -40,6 +40,35 @@ const workflowEvent = (sequence, payload) => ({
 
 
 describe('readSseEvents', () => {
+  it('discards truncated data until the server replays a full event', async () => {
+    const stream = readSseEvents(new Response(': keep-alive\n\ndata: {"version":1,'))
+    expect((await stream.next()).done).toBe(true)
+  })
+
+  it('ignores heartbeat comments and cancels stalled reads', async () => {
+    vi.useFakeTimers()
+    try {
+      const cancel = vi.fn()
+      const body = new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode(': keep-alive\n\n'))
+        },
+        cancel
+      })
+      const check = expect(readSseEvents(new Response(body)).next()).rejects.toThrow('逾時')
+      await vi.advanceTimersByTimeAsync(45001)
+      await check
+      expect(cancel).toHaveBeenCalledOnce()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not retry failed authentication', async () => {
+    await expect(readSseEvents(new Response('', { status: 401 })).next())
+      .rejects.toMatchObject({ permanent: true })
+  })
+
   it('parses versioned events across arbitrary UTF-8 network chunks', async () => {
     const body = [
       'id: 1\r\ndata: {"version":1,"type":"thinking","message_id":7,"sequence":1,"timestamp":"2026-08-18T00:00:00.000Z","payload":{"kind":"stage","text":"分析資料"}}\r\n\r\n',
@@ -163,6 +192,23 @@ describe('hydrateAgentEventState', () => {
 
 
 describe('streamAgentEvents', () => {
+  it('times out connection setup without aborting future retries', async () => {
+    vi.useFakeTimers()
+    try {
+      const controller = new AbortController()
+      const fetchImpl = (_, { signal }) => new Promise((resolve, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason))
+      })
+      const stream = streamAgentEvents({ url: '/events', signal: controller.signal, fetchImpl })
+      const check = expect(stream.next()).rejects.toThrow('逾時')
+      await vi.advanceTimersByTimeAsync(45001)
+      await check
+      expect(controller.signal.aborted).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('authenticates with a bearer header and resumes by sequence without a URL token', async () => {
     const body = 'id: 4\ndata: {"version":1,"type":"done","message_id":7,"sequence":4,"timestamp":"2026-08-18T00:00:04.000Z","payload":{}}\n\n'
     const fetchImpl = vi.fn(async () => responseWithByteCuts(body, [11, 49]))
@@ -184,7 +230,7 @@ describe('streamAgentEvents', () => {
       '/api/messages/7/stream?after_sequence=3',
       expect.objectContaining({
         headers: { Authorization: 'Bearer browser-secret', Accept: 'text/event-stream' },
-        signal: controller.signal
+        signal: expect.any(AbortSignal)
       })
     )
     expect(fetchImpl.mock.calls[0][0]).not.toContain('browser-secret')

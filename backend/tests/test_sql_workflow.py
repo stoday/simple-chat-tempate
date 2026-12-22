@@ -5,6 +5,7 @@ import pytest
 
 from backend.sql_workflow import (
     QueryPlanValidationError,
+    SqlWorkflowError,
     parse_query_plan,
     normalise_query_plan,
     run_sql_workflow,
@@ -441,6 +442,96 @@ def test_run_sql_workflow_reports_stage_progress_through_one_callback():
     ]
 
 
+@pytest.mark.parametrize("failure", [
+    {"message": "connection unavailable", "error_type": "OperationalError"},
+    {"message": "invalid column", "retryable": False},
+    {"message": "login failed"},
+    {"message": "permission denied"},
+    {"message": "query timeout expired"},
+    {"message": "unknown driver error"},
+])
+def test_non_sql_failure_does_not_request_a_rewrite(failure):
+    events = []
+    with pytest.raises(SqlWorkflowError):
+        run_sql_workflow(
+            "查詢產品", knowledge="knowledge",
+            plan_agent=lambda *_: json.dumps(valid_plan()),
+            sql_agent=lambda *_: valid_sql(),
+            repair_agent=lambda *_: pytest.fail("SQL cannot fix this error"),
+            execute_sql=lambda _: {"ok": False, **failure},
+            on_stage=events.append,
+        )
+    assert events[-1]["stage"] == "execution"
+    assert events[-1]["status"] == "failed"
+
+
+@pytest.mark.parametrize(("state", "diagnostic", "repairable"), [
+    ("42S22", "Invalid column name 'bad_name'. (207)", True),
+    ("42000", "接近關鍵字時發生錯誤 (156)", True),
+    ("42000", "SELECT permission denied (229)", False),
+    ("HYT00", "Query timeout expired", False),
+    ("28000", "Login failed (18456)", False),
+])
+def test_odbc_diagnostic_controls_repair(monkeypatch, state, diagnostic, repairable):
+    from unittest.mock import Mock
+    import pyodbc
+    from backend import tools
+
+    def read_sql(*args):
+        try:
+            raise pyodbc.Error(state, diagnostic)
+        except pyodbc.Error as cause:
+            raise tools.pd.errors.DatabaseError("Execution failed on sql 'SELECT 1'") from cause
+
+    monkeypatch.setattr(tools, "load_mssql_config_from_db", lambda: {})
+    monkeypatch.setattr(pyodbc, "connect", Mock())
+    monkeypatch.setattr(tools.pd, "read_sql_query", read_sql)
+    result = json.loads(tools.execute_sql_query("SELECT 1"))
+    assert result["ok"] is False
+    assert result["retryable"] is repairable
+    assert diagnostic in result["message"]
+
+
+@pytest.mark.parametrize(("replacement", "expected_executions"), [
+    pytest.param(valid_sql().replace("SELECT TOP", "select   TOP").strip().rstrip(";"), 1, id="same-sql"),
+    pytest.param(valid_sql().replace(" AS product_name", " AS item_name"), 2, id="same-error"),
+])
+def test_repeated_query_or_error_stops_repair(replacement, expected_executions):
+    events, executed = [], []
+
+    def execute(sql):
+        executed.append(sql)
+        return {"ok": False, "message": "invalid column 'missing'"}
+
+    with pytest.raises(SqlWorkflowError, match="invalid column"):
+        run_sql_workflow(
+            "查詢產品", knowledge="knowledge",
+            plan_agent=lambda *_: json.dumps(valid_plan()),
+            sql_agent=lambda *_: valid_sql(),
+            repair_agent=lambda *_: replacement,
+            execute_sql=execute, on_stage=events.append,
+        )
+    assert len(executed) == expected_executions
+    assert [e["attempt"] for e in events if e.get("attempt") and e["status"] == "started"] == [1]
+    assert events[-1]["status"] == "failed"
+
+
+def test_distinct_failures_share_two_repairs_without_a_phantom_third_attempt():
+    events = []
+    fixes = iter(["SELECT 1", valid_sql()])
+    with pytest.raises(SqlWorkflowError, match="invalid column"):
+        run_sql_workflow(
+            "查詢產品", knowledge="knowledge",
+            plan_agent=lambda *_: json.dumps(valid_plan()),
+            sql_agent=lambda *_: "invalid SQL",
+            repair_agent=lambda *_: next(fixes),
+            execute_sql=lambda _: {"ok": False, "message": "invalid column"},
+            on_stage=events.append,
+        )
+    assert [e["attempt"] for e in events if e["stage"] == "repair"] == [1, 1, 2, 2]
+    assert events[-1] == {"stage": "execution", "status": "failed"}
+
+
 def test_run_sql_workflow_reports_repair_progress_after_execution_failure():
     events = []
     executions = iter([
@@ -452,7 +543,7 @@ def test_run_sql_workflow_reports_repair_progress_after_execution_failure():
         "查詢產品",
         knowledge="knowledge",
         plan_agent=lambda question, knowledge: json.dumps(valid_plan()),
-        sql_agent=lambda question, plan, knowledge: valid_sql(),
+        sql_agent=lambda question, plan, knowledge: valid_sql().replace("wmmta_itemname", "bad_name"),
         repair_agent=lambda sql, plan, issues, knowledge: valid_sql(),
         execute_sql=lambda sql: next(executions),
         on_stage=events.append,
@@ -523,7 +614,7 @@ def test_run_sql_workflow_repairs_database_error_before_returning():
         return json.dumps(valid_plan())
 
     def sql_agent(question, plan, knowledge):
-        return valid_sql()
+        return valid_sql().replace("wmmta_itemname", "bad_name")
 
     def repair_agent(sql, plan, issues, knowledge):
         calls.append(issues)
@@ -621,6 +712,47 @@ def test_database_query_tool_wraps_the_staged_workflow(monkeypatch, question, dr
     assert "TOP" in stage_prompts[1]
 
 
+def test_parallel_repeats_share_a_result_but_different_questions_do_not(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from contextvars import copy_context
+    from threading import Event
+    from unittest.mock import Mock
+    from backend import tools
+
+    entered, release = Event(), Event()
+    executed = []
+
+    def execute(sql):
+        executed.append(sql)
+        entered.set()
+        assert release.wait(5)
+        return {"ok": True, "result_markdown": str(len(executed))}
+
+    def stage(_cfg, prompt):
+        if "Query Plan stage" in prompt:
+            return lambda **_: json.dumps(valid_plan())
+        return lambda **_: valid_sql()
+
+    monkeypatch.setattr(tools, "get_connection", Mock())
+    monkeypatch.setattr(tools, "load_llm_config", lambda _: {})
+    monkeypatch.setattr(tools, "_build_sql_stage_agent", stage)
+    monkeypatch.setattr(tools, "execute_sql_query", execute)
+    token = tools.sql_reply.set(tools.SqlReply("比較兩期銷售"))
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first = pool.submit(copy_context().run, tools.database_query_function, "期間一")
+            assert entered.wait(5)
+            second = pool.submit(copy_context().run, tools.database_query_function, "期間一")
+            release.set()
+            assert json.loads(first.result())["result_markdown"] == "1"
+            assert second.result() == first.result()
+        other = json.loads(tools.database_query_function("期間二"))
+        assert other["result_markdown"] == "2"
+        assert len(executed) == 2
+    finally:
+        tools.sql_reply.reset(token)
+
+
 def test_database_query_tool_creates_a_fresh_agent_for_every_repair(monkeypatch):
     from unittest.mock import Mock
 
@@ -637,7 +769,8 @@ def test_database_query_tool_creates_a_fresh_agent_for_every_repair(monkeypatch)
             return Mock(return_value=json.dumps(valid_plan()))
         if "SQL generation stage" in prompt:
             return Mock(return_value="invalid SQL")
-        result = valid_sql() if repair_agents else "still invalid"
+        # The first fix resolves the SELECT error but still lacks required filters.
+        result = valid_sql() if repair_agents else "SELECT 1"
         repair_agents.append(Mock(return_value=result))
         return repair_agents[-1]
 

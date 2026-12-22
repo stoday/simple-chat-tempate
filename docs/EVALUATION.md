@@ -1,6 +1,6 @@
 # HeranChat 回答品質與效能評估
 
-> 文件更新 2026-12-21 17:19（台北時間）｜基準 HeranChat **v1.9.3**｜評估格式 **1**
+> 文件更新 2026-12-22（台北時間）｜基準 HeranChat **v1.9.3**，含工作區實驗｜評估格式 **1**
 
 要比較 SQL 重試改善、模型或未來 Skill 改版，先用同一版[題庫](../tests/evaluation/cases.json)和同一份資料各跑一次。工具不會部署服務、更改業務設定、建立帳號或自行執行參考 SQL。只有 `--live` 會把題目送到指定的服務，並在該站建立測試對話。
 
@@ -44,8 +44,18 @@ python tests/evaluation/evaluate.py --live --label before --model gemma4-26b --s
 
 - `--group` 及 `--case` 可重複，兩者同時指定時取交集。無效 ID 或空集合會報錯。
 - `--label` 請填程式版本、分支或 commit。`--model`、`--snapshot` 為手動紀錄，請寫模型代號、匿名資料版本，不要包含端點密鑰。`/api/config` 的版本另行保存。
-- 一題一個具名新對話，排除 New Chat 自動命名的額外模型呼叫。串流中斷最多連線三次，從最後序號續接，不重新提交問題。`--timeout` 預設 300 秒，限制 HTTP 等待及接收串流的時間，逾時不代表伺服器工作已取消。
+- 一題一個具名新對話，排除 New Chat 自動命名的額外模型呼叫。串流中斷最多連線 11 次，從最後序號續接，不重新提交問題。`--timeout` 預設 300 秒，含重連等待與心跳。逾時不代表伺服器工作已取消。
 - 完整測試會留下對話及可能的圖檔，請在測試站依保留政策處理。退出碼 0 表示未發現自動檢查異常，1 表示有異常需查報告，2 表示選項、輸入或環境錯誤。即使退出碼是 0 仍需覆核答案。
+
+### 比較 Prompt Skill
+
+在後端分別設定 `HERANCHAT_PROMPT_SKILLS=0`、`HERANCHAT_PROMPT_SKILLS=1`，啟動後確認索引和模型相同。下例每組各跑一次並替換標籤。正式比較建議交替順序並至少重複三輪。保持 SQL 資料快照與文件雜湊一致，另外記錄暖機時間。
+
+```powershell
+python tests/evaluation/evaluate.py --live --label skills-off --model gemma4:26b --snapshot local-test --case S01 --case S02 --case S05 --case V06 --case G08 --case M05 --case R01 --case R04 --case R08
+```
+
+M05 僅用允許外送的資料。若分開測試 SQL 與文件，兩組須沿用各自相同的工具清單。比對實際 SQL 執行、修復、工具類別與時間，也要核對空結果是否保留、排名是否正確及文件答案能否從指定頁面取得。自動標記不能取代人工評分。
 
 ### 在 Linux Docker 執行
 
