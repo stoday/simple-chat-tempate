@@ -80,7 +80,7 @@ def test_no_data_handling_uses_rows_not_markdown(client, monkeypatch, values, em
     from backend import tools
 
     monkeypatch.setattr(pyodbc, "connect", Mock())
-    monkeypatch.setattr(tools.pd, "read_sql_query", lambda *_: tools.pd.DataFrame({"amount": values}))
+    monkeypatch.setattr(tools.pd, "read_sql_query", lambda *_, **kw: tools.pd.DataFrame({"amount": values}))
     actual = json.loads(tools.execute_sql_query("SELECT 1"))
     assert actual["ok"] and actual["no_data"] is empty
     assert actual["row_count"] == len(values)

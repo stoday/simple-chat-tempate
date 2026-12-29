@@ -56,7 +56,9 @@ describe('readSseEvents', () => {
         cancel
       })
       const check = expect(readSseEvents(new Response(body)).next()).rejects.toThrow('逾時')
-      await vi.advanceTimersByTimeAsync(45001)
+      await vi.advanceTimersByTimeAsync(299999)
+      expect(cancel).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(2)
       await check
       expect(cancel).toHaveBeenCalledOnce()
     } finally {
@@ -201,7 +203,7 @@ describe('streamAgentEvents', () => {
       })
       const stream = streamAgentEvents({ url: '/events', signal: controller.signal, fetchImpl })
       const check = expect(stream.next()).rejects.toThrow('逾時')
-      await vi.advanceTimersByTimeAsync(45001)
+      await vi.advanceTimersByTimeAsync(300001)
       await check
       expect(controller.signal.aborted).toBe(false)
     } finally {

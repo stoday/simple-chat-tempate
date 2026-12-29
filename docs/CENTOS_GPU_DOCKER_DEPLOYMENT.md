@@ -540,6 +540,8 @@ unset BACKUP_STAMP
 
 ## 8. 日常更新與 rollback
 
+若來源為 GitLab，請直接使用[既有主機升級流程](GITLAB_UPGRADE.md)，其中包含版本核對、備份、索引遷移與回退。兩套流程擇一執行。
+
 **從 v1.9.2 或更舊的版本首次升級，請先依 [ChromaDB 持久化升級指南](CHROMADB_MIGRATION.md) 搬移索引。完成前不要執行下方更新指令。**
 
 ### 更新

@@ -1,6 +1,8 @@
 # HeranChat 架構與資料流
 
-> 文件更新 2026-12-22（台北時間）｜適用版本 HeranChat **v1.10.0**
+> 2026-12-29｜HeranChat **v1.10.1**
+
+已有舊站請看[從 GitLab 原機升級](../GITLAB_UPGRADE.md)。更換主機並搬移資料請看[搬遷指南](../MIGRATION_GUIDE.md)。
 
 圖中的 Agent Worker 包含回覆前的向量比對與命中後的 RAG 查證。文件不使用 Skill，ERP 取數時才載入 erp-query。舊版圖表截圖僅作歷史參考。
 
@@ -24,12 +26,23 @@ FastAPI 是授權、對話、訊息、RAG 管理及設定 API 的入口。背景
 `simplechat_data` 掛載於 `/app/data`，保存三類資料。
 
 - SQLite 保存使用者、對話、訊息、附件 metadata、`message_event`、RAG 索引狀態，以及 LLM/MSSQL 設定。
+  v1.10.1 啟動時由 `init_db()` 建立 `conversation_summary`，並補齊 `llm_config` 的上下文、摘要及工具預算欄位。升級前須備份資料卷。
 - Docker named volume 下的 `chat_uploads` 與 `rag_files` 保存實際檔案。
 - Akasha 透過 `/app/chromadb` 連結至 `/app/data/chromadb` 保存向量索引。
 
 主機另行掛載可寫的 SQL 提示詞。移機請同時保存提示詞及[整個資料卷](../MIGRATION_GUIDE.md)。
 
 Agent 有兩條主要企業資料工具分支：`documents_rag_tool` 只讀取已索引且 embedding model 相符的文件；`database_query_workflow_tool` 依序執行 Plan、SQL 產生、規則驗證、必要時修復，通過後才以 ODBC Driver 18 查詢 HERAN SQL Server。
+
+## 模型能讀到哪些資料
+
+| 資料 | 送入模型的內容 | 保存位置與期限 |
+| --- | --- | --- |
+| 對話歷史 | Ollama 啟用記憶時，歷史用量預設達 80% 或超過輪數限制會整理較早訊息，優先保留最近 4 輪。摘要失敗時沿用上次摘要與近期原文 | SQLite 以對話為單位保存摘要與處理進度，原訊息仍保留 |
+| 文件 | 先篩選索引與 embedding 模型，再比對向量。命中後在 RAG 預算內查證 | 文件及 ChromaDB 在資料卷內 |
+| ERP 結果 | 小表送 Markdown。大表送欄位、列數、有限預覽、部分統計與 `result_ref` | 完整大表暫存為 Parquet，Python 用 `load_sql_result(ref)` 讀取。回覆結束時清理，重播事件無法復原暫存表 |
+
+管理員可在 LLM 設定測試 Ollama 容量，再儲存 32K 至 256K 的上下文設定。歷史與工具用量為估算，同一回覆的工具共用剩餘預算。使用遠端模型時，摘要也會將舊訊息送往該服務。詳見[設定與建議值](../../README.md#ollama-上下文設定)。
 
 ## 聊天資料流怎麼讀
 
@@ -48,6 +61,7 @@ Agent 有兩條主要企業資料工具分支：`documents_rag_tool` 只讀取�
 | 入口與儲存 | [Nginx](../../nginx.conf)、[Compose](../../docker-compose.yml)、[Dockerfile](../../Dockerfile) |
 | 訊息與資料庫 | [main.py](../../backend/main.py) 的 `create_message`、`stream_message` 與 [database.py](../../backend/database.py) 的 `init_db` |
 | Agent 與檢索 | [向量比對](../../backend/rag_router.py)、[tools.py](../../backend/tools.py) 的 `build_agent`、[SQL 工作流程](../../backend/sql_workflow.py) |
+| 上下文與結果 | [預算分配](../../backend/token_budget.py)、[歷史摘要](../../backend/conversation_history.py)、[大表暫存](../../backend/sql_results.py)、[設定介面](../../src/components/ContextBudget.vue) |
 | 串流重播 | [事件保存](../../backend/streaming_events.py)、[前端訂閱](../../src/stores/chat.js)、[事件處理](../../src/services/agentStream.js) |
 
 ## 重新產生與檢查

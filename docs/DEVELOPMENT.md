@@ -1,6 +1,6 @@
 # 開發與測試
 
-> 文件更新 2026-12-22（台北時間）｜適用版本 HeranChat **v1.10.0**
+> 文件更新 2026-12-29（台北時間）｜適用版本 HeranChat **v1.10.1**
 
 本機環境、安裝和啟動指令見 [README](../README.md)。從專案根目錄執行。開發用 Vite 代理兩組相對路徑，FastAPI 的 Swagger UI 預設在 `http://localhost:8000/docs`。Docker 使用 `http://主機/docs`。
 
@@ -13,6 +13,7 @@
 | 串流 | [事件後端](../backend/streaming_events.py)、[前端處理](../src/services/agentStream.js) | 斷線續傳、序號與終止事件，見[流程](CHAT_ANSWER_FLOW.md) |
 | 文件檢索 | `/api/admin/rag-files`、[索引篩選](../backend/rag_library.py)、[向量路由](../backend/rag_router.py)、[文件問答](../backend/tools.py) | 索引建立、摘要、模型相容性、容器重建後問答 |
 | 模型與資料庫 | `/api/admin/llm-config`、`/api/admin/mssql-config`、[SQL 流程](../backend/sql_workflow.py) | 分別測試 LLM、embedding、ODBC 與 SQL 語意 |
+| 銷售預測 | [整合測試](../backend/tests/test_sales_forecast.py)、[預測腳本](../backend/tests/fixtures/sales_forecast.py) | 模擬 SQL 查詢與 Agent，實際執行 Parquet 讀取、scikit-learn、繁體中文繪圖及 Excel 附件下載 |
 
 ## 測試
 
@@ -23,6 +24,8 @@ Windows PowerShell，先按 README 安裝依賴。pytest 會清理指定的暫�
 npm test
 npm run build
 ```
+
+只驗證預測流程可執行 `python -m pytest backend/tests/test_sales_forecast.py -q`。案例使用 150 家門市共 36 個月的合成資料，保留最後 6 個月計算 MAE、RMSE 與 R²，之後重新訓練並預測未來半年。已知的季節週期與線性趨勢方便核對預測值，測試分數無法代表真實銷售預測的表現。
 
 在 Bash 和 GNU tar 環境另跑 `bash tests/test_migrate_chromadb.sh`。這個測試模擬 Docker 指令，用真實檔案測試無索引、還原比對、損毀與拒絕覆寫。實機升級仍須依[升級驗收](CHROMADB_MIGRATION.md)執行。
 

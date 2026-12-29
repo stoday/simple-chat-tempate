@@ -11,7 +11,7 @@ import sqlite3
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Union
+from typing import Literal, Any, Dict, Iterable, List, Optional, Union
 from uuid import uuid4
 
 from dotenv import load_dotenv
@@ -22,9 +22,12 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, StreamingResponse
 from jose import JWTError, jwt
 import bcrypt
+import httpx
 from pydantic import BaseModel, EmailStr, Field, validator
 
 from .database import get_connection, get_db, init_db, load_llm_config
+from .token_budget import AGENT_TIMEOUT_SECONDS, OLLAMA_CONTEXT, PROFILES, TOOL_PROFILES, budgeted, is_gemma26, is_ollama
+from .conversation_history import prepare_history
 from .rag_state import (
     get_index_status,
     get_indexed_files,
@@ -68,7 +71,7 @@ bearer_scheme = HTTPBearer(auto_error=False)
 _config_data = {}
 _allowed_origins = ["http://localhost:5173"]  # 預設值
 _api_title = "SimpleChat Auth API"  # 預設值
-_api_version = "1.10.0"  # config.toml 無法載入時的版本
+_api_version = "1.10.1"  # config.toml 無法載入時的版本
 
 try:
     import tomli
@@ -300,7 +303,11 @@ class MssqlTestResponse(BaseModel):
     detail: str
 
 
+ContextWindow = Literal[32768, 65536, 131072, 262144]
+
+
 class LlmModelTestRequest(BaseModel):
+    context_window: Optional[ContextWindow] = None
     model_name: str
 
 
@@ -308,7 +315,33 @@ class EmbeddingModelTestRequest(BaseModel):
     embedding_model: str
 
 
-class LlmConfigResponse(BaseModel):
+class ContextSettings(BaseModel):
+    auto_tool_budget: Optional[bool] = None
+    sql_result_tokens: Optional[int] = Field(None, ge=1, le=262144)
+    python_result_tokens: Optional[int] = Field(None, ge=1, le=262144)
+    search_result_tokens: Optional[int] = Field(None, ge=1, le=262144)
+    sql_markdown_tokens: Optional[int] = Field(None, ge=1, le=262144)
+    sql_preview_rows: Optional[int] = Field(None, ge=1, le=100)
+    sql_large_rows: Optional[int] = Field(None, ge=1, le=10000)
+    sql_output_tokens: Optional[int] = Field(None, ge=1, le=262144)
+    file_output_tokens: Optional[int] = Field(None, ge=1, le=262144)
+    summary_enabled: Optional[bool] = None
+    summary_threshold: Optional[int] = Field(None, ge=10, le=100)
+    summary_tokens: Optional[int] = Field(None, ge=128, le=16384)
+    summary_keep_rounds: Optional[int] = Field(None, ge=1, le=100)
+    context_window: Optional[ContextWindow] = None
+    auto_budget: Optional[bool] = None
+    reserve_tokens: Optional[int] = Field(None, ge=0, le=262144)
+    history_tokens: Optional[int] = Field(None, ge=0, le=262144)
+    tool_tokens: Optional[int] = Field(None, gt=0, le=262144)
+    rag_tokens: Optional[int] = Field(None, gt=0, le=262144)
+    history_rounds: Optional[int] = Field(None, ge=1, le=100)
+    agent_rounds: Optional[int] = Field(None, ge=1, le=50)
+
+
+class LlmConfigResponse(ContextSettings):
+    profiles: dict[int, dict[str, int]] = PROFILES
+    tool_profiles: dict[int, dict[str, int]] = TOOL_PROFILES
     model_name: str
     embedding_model: str
     temperature: float
@@ -318,12 +351,12 @@ class LlmConfigResponse(BaseModel):
     updated_at: Optional[str] = None
 
 
-class LlmConfigUpdateRequest(BaseModel):
+class LlmConfigUpdateRequest(ContextSettings):
     model_name: Optional[str] = None
     embedding_model: Optional[str] = None
     temperature: Optional[float] = None
-    max_input_tokens: Optional[int] = None
-    max_output_tokens: Optional[int] = None
+    max_input_tokens: Optional[int] = Field(None, gt=0)
+    max_output_tokens: Optional[int] = Field(None, gt=0)
     system_prompt: Optional[str] = None
 
     @validator("model_name")
@@ -707,10 +740,13 @@ def _generate_conversation_title(content: str) -> str:
         finally:
             db.close()
         
+        title_limit = 64 if is_gemma26(cfg["model_name"]) else 1000
+        if is_gemma26(cfg["model_name"]):
+            content = content[:1024]
         ask_obj = akasha.ask(
-            model=context_model(cfg["model_name"], temperature=cfg["temperature"], max_output_tokens=1000),
+            model=context_model(cfg["model_name"], context_window=cfg.get("context_window", OLLAMA_CONTEXT), temperature=cfg["temperature"], max_output_tokens=title_limit),
             temperature=cfg["temperature"],
-            max_output_tokens=1000,
+            max_output_tokens=title_limit,
             verbose=True
         )
         prompt = f"請根據以下使用者的提問，產生一個不超過 10 個字的簡短對話主題（例如：代碼除錯、美食推薦）。請使用使用者所使用的語系（預設繁體中文），並且只輸出標題文字，不要有任何標點符號或解釋。\n\n提問內容：{content}"
@@ -759,7 +795,8 @@ def _run_reply_worker(
             progress_token = set_sql_workflow_progress_sink(
                 lambda event: result_queue.put(("event", ("workflow_stage", event)))
             )
-            reply_token = sql_reply.set(SqlReply(content))
+            reply = SqlReply(content)
+            reply_token = sql_reply.set(reply)
             try:
                 reply_payload = build_reply(
                     content,
@@ -774,6 +811,7 @@ def _run_reply_worker(
             finally:
                 sql_reply.reset(reply_token)
                 reset_sql_workflow_progress_sink(progress_token)
+                reply.tables.close()
             result_queue.put(("ok", reply_payload))
         finally:
             conn.close()
@@ -1122,9 +1160,9 @@ def persist_assistant_files(
     return saved_files
 
 
-HISTORY_ROUND_LIMIT = 10
-HISTORY_MESSAGE_LIMIT = HISTORY_ROUND_LIMIT * 2
-INLINE_IMAGE_TYPES = {
+GENERATED_FILE_TYPES = {
+    ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    ".csv": "text/csv",
     ".png": "image/png",
     ".jpg": "image/jpeg",
     ".jpeg": "image/jpeg",
@@ -1171,30 +1209,22 @@ def build_reply(
 ) -> Union[str, tuple[str, List[AssistantGeneratedFile]]]:
     """Generate assistant response via LLM."""
     text = content.strip() if content and content.strip() else "(no text provided)"
-    recent_history_rows = db.execute(
-        """
-        SELECT id, sender_type, content, status
-        FROM message
-        WHERE conversation_id = ?
-          AND status != 'pending'
-        ORDER BY created_at DESC, id DESC
-        LIMIT ?
-        """,
-        (conversation_id, HISTORY_MESSAGE_LIMIT + 1),
-    ).fetchall()
-    history_rows = [
-        row
-        for row in reversed(recent_history_rows)
-        if not exclude_message_id or row["id"] != exclude_message_id
-    ][-HISTORY_MESSAGE_LIMIT:]
-    history_lines = []
-    for row in history_rows:
-        content_text = (row["content"] or "").strip()
-        if not content_text:
-            continue
-        speaker = "使用者" if row["sender_type"] == "user" else "AI"
-        history_lines.append(f"{speaker}: {content_text}")
-    history_block = "\n".join(history_lines)
+    cfg = load_llm_config(db)
+
+    reply = sql_reply.get()
+    if reply is not None and is_ollama(cfg["model_name"]):
+        reply.tables.set_limits(cfg)
+
+    def summarize(prompt, limit):
+        model = context_model(cfg["model_name"], context_window=cfg["context_window"],
+                              temperature=0.0, max_output_tokens=limit)
+        return call_model(model, prompt, verbose=False)
+
+    def report(text):
+        if result_queue is not None:
+            result_queue.put(("event", ("thinking", {"kind": "history_summary", "text": text})))
+
+    history_block = prepare_history(db, conversation_id, exclude_message_id, cfg, summarize, report)
     user_upload_dir = None
     reply_output_dir = None
     if owner_user_id is not None:
@@ -1231,12 +1261,11 @@ def build_reply(
         files_info_list.append(f"- 檔案名稱: {f_row['file_name']}, 完整路徑: {abs_p}")
     files_block = "\n".join(files_info_list) if files_info_list else "目前無上傳檔案。"
 
-    # 載入管理員設定的模型配置
-    cfg = load_llm_config(db)
-    admin_system_prompt = cfg.get("system_prompt") or "請根據上述歷史對話紀錄與使用者提問，產生適當的回覆內容。如果有多項資訊，可以用表格或是條列式呈現。"
+    # build_agent already sends the administrator's instructions in the system message.
+    admin_system_prompt = "" if cfg.get("system_prompt") else "請根據上述歷史對話紀錄與使用者提問，產生適當的回覆內容。如果有多項資訊，可以用表格或是條列式呈現。"
     
     # 確保系統提示語包含檔案問答工具的使用說明
-    if "upload_file_qa_tool" not in admin_system_prompt:
+    if "upload_file_qa_tool" not in (cfg.get("system_prompt") or ""):
         admin_system_prompt += "\n\n重要：當使用者詢問有關上傳檔案（或歷史檔案）的內容、總結或細節時，請務必使用 `upload_file_qa_tool` 工具，並從「上傳檔案資訊」節點中取得對應的檔案完整路徑作為輸入。"
 
     evidence = _document_context(db, cfg, content.strip() if content else '', result_queue)
@@ -1364,18 +1393,18 @@ def build_reply(
     # lines.append(DOWNLOAD_LINKS_PLACEHOLDER)
     # return "\n".join(lines), generated_files
     
-    generated_images = []
+    attachments = []
     if reply_output_dir is not None:
         for path in sorted(reply_output_dir.rglob("*")):
-            mime_type = INLINE_IMAGE_TYPES.get(path.suffix.lower())
+            mime_type = GENERATED_FILE_TYPES.get(path.suffix.lower())
             if mime_type and path.is_file() and path.resolve().is_relative_to(reply_output_dir):
-                generated_images.append(AssistantGeneratedFile(
+                attachments.append(AssistantGeneratedFile(
                     file_name=path.name,
                     mime_type=mime_type,
                     source_path=path.relative_to(UPLOAD_ROOT.resolve()).as_posix(),
                     keep_source=True,
                 ))
-    return (normalized_text, generated_images) if generated_images else normalized_text
+    return (normalized_text, attachments) if attachments else normalized_text
 
 
 # def build_reply(
@@ -1919,8 +1948,8 @@ def index_rag_files(
     try:
         ak = akasha.RAG(
             embeddings=cfg["embedding_model"],
-            model=context_model(cfg["model_name"]),
-            max_input_tokens=3000,
+            model=context_model(cfg["model_name"], context_window=cfg.get("context_window", OLLAMA_CONTEXT)),
+            max_input_tokens=cfg.get("rag_tokens", 3000) if is_ollama(cfg["model_name"]) else 3000,
             keep_logs=True,
             verbose=True)
         print('*** ' + str(data_sources))
@@ -1938,7 +1967,7 @@ def index_rag_files(
         )
         try:
             summarizer = akasha.summary(
-                model=context_model(cfg["model_name"]),
+                model=context_model(cfg["model_name"], context_window=cfg.get("context_window", OLLAMA_CONTEXT)),
                 sum_type="map_reduce",
                 chunk_size=1000,
                 sum_len=100,
@@ -2146,7 +2175,7 @@ def get_llm_config(
     row = db.execute("SELECT * FROM llm_config WHERE id = 1").fetchone()
     if not row:
         raise HTTPException(status_code=404, detail="LLM config not found")
-    return LlmConfigResponse(**dict(row))
+    return LlmConfigResponse(**budgeted(dict(row)))
 
 
 @app.patch("/api/admin/llm-config", response_model=LlmConfigResponse)
@@ -2157,37 +2186,25 @@ def update_llm_config(
 ) -> LlmConfigResponse:
     require_admin(current_user)
     current_config = db.execute(
-        "SELECT embedding_model FROM llm_config WHERE id = 1"
+        "SELECT * FROM llm_config WHERE id = 1"
     ).fetchone()
-    previous_embedding_model = current_config["embedding_model"] if current_config else None
-    updates = []
-    params: List[Any] = []
-    if payload.model_name is not None:
-        updates.append("model_name = ?")
-        params.append(payload.model_name)
-    if payload.embedding_model is not None:
-        updates.append("embedding_model = ?")
-        params.append(payload.embedding_model)
-    if payload.temperature is not None:
-        updates.append("temperature = ?")
-        params.append(payload.temperature)
-    if payload.max_input_tokens is not None:
-        updates.append("max_input_tokens = ?")
-        params.append(payload.max_input_tokens)
-    if payload.max_output_tokens is not None:
-        updates.append("max_output_tokens = ?")
-        params.append(payload.max_output_tokens)
-    if payload.system_prompt is not None:
-        updates.append("system_prompt = ?")
-        params.append(payload.system_prompt)
-    
-    if not updates:
+    if not current_config:
+        raise HTTPException(status_code=404, detail="LLM config not found")
+    changes = payload.model_dump(exclude_none=True)
+    if not changes:
         raise HTTPException(status_code=400, detail="No updates provided")
-    
-    updates.append("updated_at = datetime('now')")
-    params.append(1) # ID = 1
-    
-    db.execute(f"UPDATE llm_config SET {', '.join(updates)} WHERE id = ?", params)
+    try:
+        merged = budgeted({**budgeted(dict(current_config)), **changes})
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if is_ollama(merged["model_name"]):
+        changes.update({key: merged[key] for key in PROFILES[merged["context_window"]]})
+        changes.update({key: merged[key] for key in TOOL_PROFILES[merged["context_window"]]})
+    previous_embedding_model = current_config["embedding_model"]
+    # Keys come only from declared request fields and static profile keys.
+    assignments = ", ".join(f"{key} = ?" for key in changes)
+    db.execute(f"UPDATE llm_config SET {assignments}, updated_at = datetime('now') WHERE id = 1",
+               list(changes.values()))
     if (
         payload.embedding_model is not None
         and payload.embedding_model != previous_embedding_model
@@ -2200,10 +2217,10 @@ def update_llm_config(
     db.commit()
     
     row = db.execute("SELECT * FROM llm_config WHERE id = 1").fetchone()
-    return LlmConfigResponse(**dict(row))
+    return LlmConfigResponse(**budgeted(dict(row)))
 
 
-def _run_provider_test(operation, timeout_seconds: float = 30.0):
+def _run_provider_test(operation, timeout_seconds: float = AGENT_TIMEOUT_SECONDS):
     executor = ThreadPoolExecutor(max_workers=1)
     future = executor.submit(operation)
     try:
@@ -2217,6 +2234,58 @@ def _run_provider_test(operation, timeout_seconds: float = 30.0):
         executor.shutdown(wait=False, cancel_futures=True)
 
 
+class ContextProbeRequest(BaseModel):
+    model_name: str
+    context_window: ContextWindow
+
+
+@app.post("/api/admin/llm-config/test-context")
+def test_context(payload: ContextProbeRequest, current_user: UserResponse = Depends(get_current_user)):
+    require_admin(current_user)
+    if not is_ollama(payload.model_name):
+        raise HTTPException(422, "容量測試僅支援 Ollama。")
+    requested = payload.context_window
+    try:
+        model = context_model(payload.model_name, context_window=requested, max_output_tokens=32)
+        url = urlparse(model.base_url)
+        if url.scheme not in ("http", "https") or not url.hostname or url.username or url.query or url.fragment:
+            raise HTTPException(422, "請檢查 Ollama 服務網址。")
+        # A cold Gemma 26B load on the GCP test instance took nearly two minutes.
+        with httpx.Client(base_url=model.base_url, timeout=httpx.Timeout(AGENT_TIMEOUT_SECONDS, connect=8)) as client:
+            response = client.post("api/generate", json={
+                "model": model.model, "stream": False, "prompt": "Count from 1 to 20.",
+                "options": {"num_ctx": requested, "num_predict": 32, "temperature": 0},
+            }).raise_for_status().json()
+            if not response.get("done") or not response.get("eval_count"):
+                return {"ok": False, "detail": "模型未完成短文生成，無法確認容量。"}
+            result = dict(model=model.model, requested=requested, actual=None, gpu_percent=None,
+                          load_seconds=None, tokens_per_second=None, ok=False,
+                          detail="短文生成成功，無法從 Ollama 取得實際載入容量。")
+            if response.get("load_duration") is not None:
+                result["load_seconds"] = round(response["load_duration"] / 1e9, 3)
+            if response.get("eval_duration"):
+                result["tokens_per_second"] = round(response["eval_count"] * 1e9 / response["eval_duration"], 1)
+            try:
+                running = client.get("api/ps", timeout=8).raise_for_status().json()["models"]
+                names = {model.model, response.get("model") or model.model, model.model + ":latest"}
+                entry = next(m for m in running if m.get("name") in names or m.get("model") in names)
+                if entry.get("size") and entry.get("size_vram") is not None:
+                    result["gpu_percent"] = round(100 * entry["size_vram"] / entry["size"], 1)
+                if entry.get("context_length"):
+                    actual = int(entry["context_length"])
+                    result.update(actual=actual, ok=actual >= requested,
+                                  detail="載入容量達標。" if actual >= requested else "實際載入容量低於請求值。")
+            except (httpx.HTTPError, ValueError, KeyError, TypeError, StopIteration):
+                pass  # Older servers may not expose runner metadata.
+            return result
+    except httpx.TimeoutException:
+        return {"ok": False, "detail": "測試逾時，請確認服務狀態或改用較小的 Context。"}
+    except httpx.HTTPStatusError as exc:
+        return {"ok": False, "detail": f"Ollama 回應 HTTP {exc.response.status_code}，請確認模型及記憶體。"}
+    except (httpx.HTTPError, ValueError, TypeError, AttributeError):
+        return {"ok": False, "detail": "無法連線或解析 Ollama 回應，請檢查網址與服務狀態。"}
+
+
 @app.post("/api/admin/llm-config/test", response_model=MssqlTestResponse)
 def test_llm_model(
     payload: LlmModelTestRequest,
@@ -2228,7 +2297,7 @@ def test_llm_model(
 
     def operation():
         options = dict(temperature=config["temperature"], max_output_tokens=config["max_output_tokens"])
-        model = context_model(payload.model_name, **options)
+        model = context_model(payload.model_name, context_window=payload.context_window or config["context_window"], **options)
         if isinstance(model, str):
             model = handle_model(model, **options)
         return call_model(model, "測試")

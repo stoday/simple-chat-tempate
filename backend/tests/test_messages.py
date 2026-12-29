@@ -129,24 +129,79 @@ def test_message_listing_for_user_and_admin(client: TestClient):
     assert [item["sender_type"] for item in admin_response.json()["messages"]] == ["user", "assistant"]
 
 
-def test_assistant_reply_is_returned_by_message_listing(client: TestClient):
-    _, _, _, token = bootstrap_admin_and_user(client)
+def test_assistant_reply_is_returned_by_message_listing(client: TestClient, monkeypatch):
+    from backend import main
+    _, user, admin, token = bootstrap_admin_and_user(client)
     conversation_id = create_conversation(client, token, "Assistant reply")
+    # Opt-in integration run sends only this generated fixture to a test model.
+    live = os.environ.get("HERANCHAT_TEST_SUMMARY_MODEL")
+    assert client.patch("/api/admin/llm-config", headers=auth_header(admin), json={
+        "model_name": live or "ollama:gemma4:26b", "context_window": 131072,
+    }).status_code == 200
+    # More than ten turns and more than the 32,768-token history allocation.
+    original = []
+    for i in range(14):
+        original.append(("user", f"第{i}輪，核對料號 AX-721 的訂單。" + "逐筆確認訂單日期和未稅金額。" * 70))
+        original.append(("assistant", f"報表版本 V{i}。" + "已逐筆確認。" * 130))
+    original[0] = ("user", "專案代號 Pine，統計出貨日期。")
+    original[4] = ("user", "更正為訂單日期，排除取消訂單。")
+    with sqlite3.connect(os.environ["SIMPLECHAT_DB_PATH"]) as db:
+        db.executemany("INSERT INTO message(user_id,conversation_id,sender_type,content) VALUES(?,?,?,?)",
+                       [(user["id"], conversation_id, role, text) for role, text in original])
+
+    calls = []
+    real_call = main.call_model
+    def summarize(model, prompt, **kwargs):
+        calls.append(prompt)
+        if live:
+            return real_call(model, prompt, **kwargs)
+        return "Pine，依訂單日期統計，排除取消訂單。"
+
+    monkeypatch.setattr(main, "call_model", summarize)
+    if not live:
+        monkeypatch.setattr(main, "context_model", lambda *a, **kw: object())
     created = client.post(
         "/api/messages",
-        data={"content": "Generate a reply", "conversation_id": str(conversation_id)},
+        data={"content": "繼續分析上次的報表", "conversation_id": str(conversation_id)},
         headers=auth_header(token),
     )
     assert created.status_code == 200, created.text
-    wait_for_status(created.json()["reply"]["id"], "completed")
+    wait_for_status(created.json()["reply"]["id"], "completed", timeout=330 if live else 5)
     response = client.get(
         "/api/messages",
         params={"conversation_id": conversation_id, "include_assistant": True},
         headers=auth_header(token),
     )
-    assistant = next(item for item in response.json()["messages"] if item["sender_type"] == "assistant")
+    messages = response.json()["messages"]
+    assert [(m["sender_type"], m["content"]) for m in messages[:-2]] == original
+    assistant = messages[-1]
     assert assistant["content"].startswith("Test response:")
     assert assistant["files"] == []
+    assert len(calls) == 1 and "專案代號 Pine" in calls[0] and "更正為訂單日期" in calls[0]
+    assert "繼續分析上次的報表" not in calls[0] and "報表版本 V13" not in calls[0]
+    assert "Pine" in assistant["content"] and "報表版本 V13" in assistant["content"]
+    assert original[0][1] not in assistant["content"]
+    saved = _fetch_rows("SELECT * FROM conversation_summary WHERE conversation_id=?", (conversation_id,))[0]
+    assert all(word in saved["summary"] for word in ("Pine", "訂單日期", "取消"))
+    if live:
+        print("Synthetic history estimates:", saved["before_estimate"], saved["after_estimate"])
+        # Only the synthetic fixture and its summary go to the external endpoint.
+        context = saved["summary"] + "\n" + "\n".join(text for _, text in original[-8:])
+        answer = real_call(
+            main.context_model(live, context_window=131072, temperature=0, max_output_tokens=256),
+            context + "\n請根據上述資訊，列出專案代號、料號、最新統計日期欄位、應排除的訂單及最新報表版本。",
+            verbose=False,
+        )
+        print("Follow-up:", answer)
+        assert all(word in answer for word in ("Pine", "AX-721", "訂單日期", "取消", "V13"))
+    assert saved["through_message_id"] == messages[19]["id"]
+    assert saved["before_estimate"] > 32768 > saved["after_estimate"]
+    progress = _fetch_rows(
+        "SELECT payload_json FROM message_event WHERE message_id=? AND event_type='thinking' ORDER BY sequence",
+        (assistant["id"],))
+    assert len(progress) == 2 and all("history_summary" in e[0] and "Pine" not in e[0] for e in progress)
+    assert client.delete(f"/api/conversations/{conversation_id}", headers=auth_header(token)).is_success
+    assert not _fetch_rows("SELECT * FROM conversation_summary WHERE conversation_id=?", (conversation_id,))
 
 
 def test_file_only_message_with_no_text_persists(client: TestClient):

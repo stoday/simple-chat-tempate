@@ -1,6 +1,7 @@
 import json
 import threading
 import time
+import pytest
 
 from fastapi.testclient import TestClient
 
@@ -500,7 +501,12 @@ def test_monthly_product_sales_uses_original_chat_question(client, monkeypatch):
     assert "smpta" not in executed_sql[0].lower()
 
 
-def test_sql_chart_is_attached_to_the_live_reply_and_history(client, monkeypatch, tmp_path):
+@pytest.mark.parametrize("large", [False, True])
+def test_sql_chart_is_attached_to_the_live_reply_and_history(client, monkeypatch, tmp_path, large):
+    import io
+    import zipfile
+    import pyodbc
+    from unittest.mock import Mock
     from backend import main, tools
     from .test_sql_workflow import valid_plan, valid_sql
 
@@ -508,6 +514,7 @@ def test_sql_chart_is_attached_to_the_live_reply_and_history(client, monkeypatch
     monkeypatch.setenv("MPLCONFIGDIR", str(tmp_path / "matplotlib"))
     result_table = "| product | sales |\n| --- | ---: |\n| A | 20 |\n| B | 10 |"
     queries = []
+    cached_paths = []
 
     def stage_agent(_cfg, prompt):
         return lambda **_: json.dumps(valid_plan()) if "Query Plan stage" in prompt else valid_sql()
@@ -519,12 +526,34 @@ def test_sql_chart_is_attached_to_the_live_reply_and_history(client, monkeypatch
     class ChartAgent:
         def __call__(self, *, question, include_thinking):
             assert "畫成長條圖" in question
-            result = json.loads(tools.database_query_tool.invoke({"question": "查產品銷售排行"}))
-            assert result["result_markdown"] == result_table
-            rows = [row.split("|")[1:3] for row in result["result_markdown"].splitlines()[2:]]
-            labels = [label.strip() for label, amount in rows]
-            amounts = [int(amount) for label, amount in rows]
-            output = tools.exec_python_tool.invoke({
+            budget = tools.ToolBudget(4096)
+            query = budget.wrap(tools.database_query_tool)
+            raw = query.invoke({"question": "查產品銷售排行"})
+            result = json.loads(raw)
+            if large:
+                assert result["ok"] and result["row_count"] == 5000
+                assert result["numeric_stats"]["sales"]["sum"] == 75000
+                assert "result_markdown" not in result and "last-record" not in raw
+                assert len(result["preview"]) == 10 and len(raw.encode()) < 8192
+                ref = result["result_ref"]
+                cached_paths.extend(tools.sql_reply.get().tables.paths.values())
+                assert cached_paths and all(p.exists() for p in cached_paths)
+                assert all(not p.is_relative_to(main.UPLOAD_ROOT) for p in cached_paths)
+                prep = (
+                    f"df = load_sql_result({ref!r})\n"
+                    "assert len(df) == 5000 and df.iloc[-1]['note'] == 'last-record'\n"
+                    "assert df.iloc[0]['code'] == '00000'\n"
+                    "series = df.groupby('product')['sales'].sum()\n"
+                    "assert series.to_dict() == {'A':50000, 'B':25000}\n"
+                    f"export_sql_excel({ref!r}, '銷售明細.xlsx')\n"
+                    "print('x'*50000)\nprint('verified 75000')\n"
+                    "plt.bar(series.index, series.values)\n"
+                )
+            else:
+                assert result["result_markdown"] == result_table
+                rows = [row.split("|")[1:3] for row in result["result_markdown"].splitlines()[2:]]
+                prep = f"plt.bar({[r[0].strip() for r in rows]!r}, {[int(r[1]) for r in rows]!r})\n"
+            output = budget.wrap(tools.exec_python_tool).invoke({
                 "code": (
                     "import os\n"
                     "from matplotlib import pyplot as plt, font_manager as fm\n"
@@ -532,27 +561,46 @@ def test_sql_chart_is_attached_to_the_live_reply_and_history(client, monkeypatch
                     "assert font.endswith('TaipeiSansTCBeta-Regular.ttf')\n"
                     "fm.fontManager.addfont(font)\n"
                     "plt.rcParams['font.family'] = fm.FontProperties(fname=font).get_name()\n"
-                    f"plt.bar({labels!r}, {amounts!r})\n"
+                    + prep +
                     "plt.title('產品銷售')\n"
                     "plt.ylabel('銷售金額')\n"
                     "plt.savefig('./backend/chat_uploads/產品 銷售.png')\n"
                 ),
             })
             assert "Traceback" not in output, output
+            if large:
+                assert "verified 75000" in output and "銷售明細.xlsx" in output and "省略" in output
             assert "Glyph" not in output, output
             yield {"type": "tool", "data": {"name": "exec_python_code", "id": "plot", "content": output}}
             yield {"type": "answer", "data": "產品 A 的銷售額最高。"}
 
     monkeypatch.setattr(main, "get_agent", lambda **_: ChartAgent())
     monkeypatch.setattr(tools, "_build_sql_stage_agent", stage_agent)
-    monkeypatch.setattr(tools, "execute_sql_query", execute_sql)
+    if large:
+        def read_sql(sql, conn, **kwargs):
+            queries.append(sql)
+            return tools.pd.DataFrame({
+                "product": ["A", "B"] * 2500, "sales": [20, 10] * 2500,
+                "code": [f"{i:05}" for i in range(5000)],
+                "note": ["=2+2"] * 4999 + ["last-record"],
+            })
+        monkeypatch.setattr(pyodbc, "connect", Mock())
+        monkeypatch.setattr(tools.pd, "read_sql_query", read_sql)
+    else:
+        monkeypatch.setattr(tools, "execute_sql_query", execute_sql)
 
-    _, _, _, token = bootstrap_admin_and_user(client)
+    _, _, admin, token = bootstrap_admin_and_user(client)
+    if large:
+        configured = client.patch("/api/admin/llm-config", headers=auth_header(admin), json={
+            "model_name": "ollama:gemma4:26b", "context_window": 131072,
+        })
+        assert configured.json()["sql_preview_rows"] == 10
     conversation_id = create_conversation(client, token, "產品銷售")
     headers = auth_header(token)
     created = client.post(
         "/api/messages",
-        data={"content": "查產品銷售排行並畫成長條圖", "conversation_id": str(conversation_id)},
+        data={"content": "查產品銷售排行並畫成長條圖" + ("，匯出 Excel" if large else ""),
+              "conversation_id": str(conversation_id)},
         headers=headers,
     )
     assert created.status_code == 200, created.text
@@ -560,12 +608,19 @@ def test_sql_chart_is_attached_to_the_live_reply_and_history(client, monkeypatch
     streamed = client.get(f"/api/messages/{message_id}/stream", headers=headers)
     assert streamed.status_code == 200, streamed.text
     terminal = _parse_sse(streamed.text)[-1]["data"]
-    assert terminal["type"] == "done"
+    assert terminal["type"] == "done", terminal
     assert len(queries) == 1
     assert list(main.UPLOAD_ROOT.rglob("*.png"))
     files = terminal["payload"].get("files", [])
-    assert len(files) == 1
-    chart = files[0]
+    assert len(files) == (2 if large else 1)
+    if large:
+        assert not any(p.exists() for p in cached_paths)
+        book = next(f for f in files if f["file_name"] == "銷售明細.xlsx")
+        data = client.get(f"/chat_uploads/{book['file_path']}").content
+        with zipfile.ZipFile(io.BytesIO(data)) as workbook:
+            sheet = workbook.read("xl/worksheets/sheet1.xml")
+            assert sheet.count(b"<row ") == 5001 and b"<f>" not in sheet
+    chart = next(f for f in files if f["file_name"].endswith(".png"))
     assert chart["file_name"] == "產品 銷售.png"
     assert chart["mime_type"] == "image/png"
 

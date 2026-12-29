@@ -477,7 +477,7 @@ def test_odbc_diagnostic_controls_repair(monkeypatch, state, diagnostic, repaira
     import pyodbc
     from backend import tools
 
-    def read_sql(*args):
+    def read_sql(*args, **kwargs):
         try:
             raise pyodbc.Error(state, diagnostic)
         except pyodbc.Error as cause:
@@ -662,6 +662,7 @@ def test_ollama_sql_stages_set_enough_context_for_the_schema(monkeypatch):
         cfg["model_name"], temperature=0.0, max_output_tokens=4096
     )
     model.model_copy.assert_called_once_with(update={"num_ctx": 32_768})
+    assert build_agent.call_args.kwargs["max_input_tokens"] == 24_576
     assert build_agent.call_args.kwargs["model"] is model.model_copy.return_value
 
 

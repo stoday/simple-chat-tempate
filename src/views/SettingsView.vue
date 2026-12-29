@@ -3,6 +3,7 @@ import { reactive, ref, computed, onMounted, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { storeToRefs } from 'pinia'
 import apiClient from '../services/api'
+import ContextBudget from '../components/ContextBudget.vue'
 import { useAuthStore } from '../stores/auth'
 import { useAppConfigStore } from '../stores/appConfig'
 
@@ -151,6 +152,34 @@ const llmForm = reactive({
   max_output_tokens: 8192,
   system_prompt: ''
 })
+const profiles = ref({})
+const toolProfiles = ref({})
+const context = ref({ context_window: 32768, auto_budget: true })
+const isOllama = computed(() => /^ollama:/i.test(llmForm.model_name.trim()))
+const budgetError = ref('')
+const applyLlm = (data) => {
+  profiles.value = data?.profiles || {}
+  toolProfiles.value = data?.tool_profiles || {}
+  const context_window = data?.context_window || 32768
+  const values = {
+    context_window, auto_budget: data?.auto_budget ?? true,
+    auto_tool_budget: data?.auto_tool_budget ?? true,
+    summary_enabled: data?.summary_enabled ?? true, summary_threshold: data?.summary_threshold ?? 80,
+    summary_tokens: data?.summary_tokens ?? 4096, summary_keep_rounds: data?.summary_keep_rounds ?? 4
+  }
+  for (const key of Object.keys(profiles.value[context_window] || {})) {
+    values[key] = data[key]
+  }
+  for (const key of Object.keys(toolProfiles.value[context_window] || {})) {
+    values[key] = data[key]
+  }
+  context.value = values
+  Object.assign(llmForm, {
+    model_name: data?.model_name || '', embedding_model: data?.embedding_model || '',
+    temperature: data?.temperature ?? 0.7, max_input_tokens: data?.max_input_tokens ?? 1048576,
+    max_output_tokens: data?.max_output_tokens ?? 8192, system_prompt: data?.system_prompt || ''
+  })
+}
 const editingUserId = ref(null)
 const editForm = reactive({
   email: '',
@@ -281,12 +310,7 @@ const loadLlmConfig = async () => {
   llmNotice.value = null
   try {
     const { data } = await apiClient.get('/admin/llm-config')
-    llmForm.model_name = data?.model_name || ''
-    llmForm.embedding_model = data?.embedding_model || ''
-    llmForm.temperature = data?.temperature ?? 0.7
-    llmForm.max_input_tokens = data?.max_input_tokens ?? 1048576
-    llmForm.max_output_tokens = data?.max_output_tokens ?? 8192
-    llmForm.system_prompt = data?.system_prompt || ''
+    applyLlm(data)
   } catch (err) {
     llmNotice.value = { type: 'error', text: err?.response?.data?.detail || '載入 LLM 設定失敗。' }
   }
@@ -508,6 +532,7 @@ const testMssqlConfig = async () => {
 }
 
 const saveLlmConfig = async () => {
+  if (isOllama.value && budgetError.value) return
   llmSaving.value = true
   llmNotice.value = null
   try {
@@ -517,15 +542,11 @@ const saveLlmConfig = async () => {
       temperature: Number(llmForm.temperature),
       max_input_tokens: Number(llmForm.max_input_tokens),
       max_output_tokens: Number(llmForm.max_output_tokens),
+      ...(isOllama.value ? context.value : {}),
       system_prompt: llmForm.system_prompt || null
     }
     const { data } = await apiClient.patch('/admin/llm-config', payload)
-    llmForm.model_name = data?.model_name || ''
-    llmForm.embedding_model = data?.embedding_model || ''
-    llmForm.temperature = data?.temperature ?? 0.7
-    llmForm.max_input_tokens = data?.max_input_tokens ?? 1048576
-    llmForm.max_output_tokens = data?.max_output_tokens ?? 8192
-    llmForm.system_prompt = data?.system_prompt || ''
+    applyLlm(data)
     llmNotice.value = { type: 'success', text: 'LLM 設定已儲存。' }
   } catch (err) {
     llmNotice.value = { type: 'error', text: err?.response?.data?.detail || '儲存 LLM 設定失敗。' }
@@ -540,6 +561,7 @@ const testLlmModel = async () => {
   try {
     const { data } = await apiClient.post('/admin/llm-config/test', {
       model_name: llmForm.model_name,
+      ...(isOllama.value ? { context_window: context.value.context_window } : {}),
     })
     llmTestNotice.llm = { type: data?.ok ? 'success' : 'error', text: data?.detail || 'LLM 模型測試失敗。' }
   } catch (err) {
@@ -879,7 +901,7 @@ const testEmbeddingModel = async () => {
         {{ llmNotice.text }}
       </p>
 
-      <form class="form-grid llm-config-form" @submit.prevent="saveLlmConfig">
+      <form class="form-grid llm-config-form" :class="{ ollama: isOllama }" @submit.prevent="saveLlmConfig">
         <label>
           模型名稱
           <input type="text" v-model="llmForm.model_name" placeholder="ollama:http://127.0.0.1:11434@gemma4:26b" />
@@ -894,14 +916,17 @@ const testEmbeddingModel = async () => {
           Temperature ({{ llmForm.temperature }})
           <input type="range" v-model="llmForm.temperature" min="0" max="1" step="0.1" />
         </label>
-        <label>
+        <label v-if="!isOllama">
           輸入 Token 上限
-          <input type="number" v-model="llmForm.max_input_tokens" />
+          <input type="number" min="1" v-model="llmForm.max_input_tokens" />
         </label>
-        <label>
+        <label v-if="!isOllama">
           輸出 Token 上限
-          <input type="number" v-model="llmForm.max_output_tokens" />
+          <input type="number" min="1" v-model="llmForm.max_output_tokens" />
         </label>
+        <ContextBudget v-if="isOllama" v-model="context" class="full-width"
+          :profiles="profiles" :tool-profiles="toolProfiles" :model-name="llmForm.model_name"
+          @validation="budgetError = $event" />
         <label class="full-width">
           Embedding 模型
           <input type="text" v-model="llmForm.embedding_model" placeholder="gemini:gemini-embedding-001" />
@@ -917,7 +942,7 @@ const testEmbeddingModel = async () => {
           <textarea v-model="llmForm.system_prompt" rows="4" placeholder="設定助理的人設..."></textarea>
         </label>
         <div class="actions">
-          <button class="btn btn-primary" type="submit" :disabled="llmSaving">
+          <button class="btn btn-primary" type="submit" :disabled="llmSaving || (isOllama && !!budgetError)">
             <i class="ph ph-floppy-disk"></i>
             儲存 LLM 設定
           </button>
@@ -967,6 +992,16 @@ const testEmbeddingModel = async () => {
 .llm-config-form {
   grid-template-columns: 2fr repeat(3, minmax(0, 1fr));
 }
+
+.llm-config-form.ollama {
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+}
+
+@media (max-width: 640px) {
+  .llm-config-form.ollama { grid-template-columns: minmax(0, 1fr); }
+}
+
+.llm-config-form label { min-width: 0; overflow-wrap: anywhere; }
 
 .full-width {
   grid-column: 1 / -1;

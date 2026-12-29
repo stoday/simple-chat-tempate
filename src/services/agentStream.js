@@ -131,8 +131,9 @@ export async function* readSseEvents(response) {
 }
 
 
+const STREAM_TIMEOUT_MS = 5 * 60 * 1000
+
 async function readWithTimeout(reader) {
-  // Three missed 15s heartbeats indicate a stalled connection.
   let timer
   try {
     return await Promise.race([
@@ -140,7 +141,7 @@ async function readWithTimeout(reader) {
       new Promise((_, reject) => {
         timer = setTimeout(() => {
           reject(new Error('串流連線逾時。'))
-        }, 45000)
+        }, STREAM_TIMEOUT_MS)
       })
     ])
   } finally {
@@ -161,7 +162,7 @@ export async function* streamAgentEvents({
   const stop = () => request.abort()
   if (signal?.aborted) return
   signal?.addEventListener('abort', stop, { once: true })
-  const timer = setTimeout(stop, 45000)
+  const timer = setTimeout(stop, STREAM_TIMEOUT_MS)
   try {
     const response = await fetchImpl(requestUrl, {
       method: 'GET',

@@ -10,6 +10,8 @@ import re
 import time
 
 import numpy as np
+import httpx
+from .token_budget import AGENT_TIMEOUT_SECONDS
 from akasha.helper import separate_name
 from akasha.helper.handle_objects import handle_embeddings_and_name
 from akasha.utils.base import DEFAULT_CHUNK_SIZE
@@ -42,7 +44,7 @@ def _embedding(model: str):
     if name.startswith("ollama:"):
         # Keep an unavailable embedding service from blocking normal chat.
         adapter = type(adapter)(model=adapter.model, base_url=adapter.base_url,
-                                client_kwargs={"timeout": 8.0})
+                                client_kwargs={"timeout": httpx.Timeout(AGENT_TIMEOUT_SECONDS, connect=8)})
     return adapter, name
 
 

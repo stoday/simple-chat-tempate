@@ -53,6 +53,69 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
+describe('Ollama context settings', () => {
+  it('previews an unsaved profile, rejects overflow and saves custom budgets', async () => {
+    const base = { max_input_tokens: 24576, max_output_tokens: 6144, reserve_tokens: 2048,
+      history_tokens: 6144, tool_tokens: 8192, rag_tokens: 3000, history_rounds: 10, agent_rounds: 10 }
+    const tools = { sql_result_tokens: 2048, python_result_tokens: 2048, search_result_tokens: 1024,
+      sql_markdown_tokens: 1024, sql_preview_rows: 3, sql_large_rows: 25, sql_output_tokens: 4096,
+      file_output_tokens: 3072 }
+    const config = { model_name: 'ollama:gemma4:26b', context_window: 32768, auto_budget: true,
+      auto_tool_budget: true, ...tools, tool_profiles: { 32768: tools,
+        65536: { ...tools, sql_result_tokens: 4096, sql_preview_rows: 5, sql_large_rows: 50 } },
+      ...base, profiles: { 32768: base, 65536: { ...base, max_input_tokens: 53248,
+        max_output_tokens: 8192, reserve_tokens: 4096, tool_tokens: 24576 } } }
+    apiClient.get.mockImplementation(async url => ({ data: url === '/admin/llm-config' ? config : [] }))
+    apiClient.post.mockResolvedValue({ data: { ok: true, detail: '載入容量達標。' } })
+    apiClient.patch.mockImplementation(async (_, payload) => ({ data: { ...config, ...payload } }))
+    await openSettings()
+    const panel = wrapper.get('.budget')
+    expect(panel.get('.tool-fields').text()).toContain('2,048')
+    await panel.findAll('.choices button')[1].trigger('click')
+    expect(panel.get('.tool-fields').text()).toContain('4,096')
+    expect(panel.text()).toContain('53,248')
+    await panel.get('.btn').trigger('click')
+    await flushPromises()
+    expect(apiClient.post).toHaveBeenCalledWith('/admin/llm-config/test-context',
+      { model_name: config.model_name, context_window: 65536 })
+    expect(panel.text()).toContain('載入容量達標')
+    expect(apiClient.patch).not.toHaveBeenCalled()
+    expect(panel.get('[name=summary_enabled]').element.checked).toBe(true)
+    await panel.get('[name=summary_threshold]').setValue(75)
+    await panel.get('[name=summary_tokens]').setValue(2048)
+    await panel.get('[name=summary_keep_rounds]').setValue(3)
+    await panel.get('input[type=checkbox]').setValue(false)
+    const input = panel.get('[name=max_input_tokens]')
+    await input.setValue(60000)
+    expect(panel.get('[role=alert]').text()).toContain('超出容量')
+    const form = wrapper.get('.llm-config-form')
+    expect(form.get('button[type=submit]').element.disabled).toBe(true)
+    await input.setValue(52000)
+    await panel.get('[name=tool_tokens]').setValue(8000)
+    expect(panel.get('.tool-fields').text()).toContain('2,000')
+    await panel.get('[name=auto_tool_budget]').setValue(false)
+    await panel.get('[name=sql_preview_rows]').setValue(80)
+    expect(form.get('button[type=submit]').element.disabled).toBe(true)
+    await panel.get('.restore').trigger('click')
+    expect(panel.get('[name=sql_preview_rows]').element.value).toBe('5')
+    await panel.get('[name=sql_preview_rows]').setValue(8)
+    await form.trigger('submit')
+    await flushPromises()
+    expect(apiClient.patch).toHaveBeenCalledWith('/admin/llm-config', expect.objectContaining({
+      context_window: 65536, auto_budget: false, max_input_tokens: 52000,
+      auto_tool_budget: false, sql_result_tokens: 2000, sql_preview_rows: 8,
+      summary_enabled: true, summary_threshold: 75, summary_tokens: 2048, summary_keep_rounds: 3
+    }))
+    expect(panel.get('[name=max_input_tokens]').element.value).toBe('52000')
+    expect(panel.get('[name=sql_preview_rows]').element.value).toBe('8')
+    await panel.findAll('.choices button')[0].trigger('click')
+    expect(panel.get('[name=sql_preview_rows]').element.value).toBe('8')
+    await panel.get('[name=auto_tool_budget]').setValue(true)
+    expect(panel.get('.tool-fields').text()).toContain('3 筆')
+    expect(panel.text()).not.toContain('載入容量達標')
+  })
+})
+
 describe('settings user management', () => {
   it('creates a user in the list while keeping the admin signed in', async () => {
     apiClient.post.mockResolvedValue({ data: { id: 2, email: 'new@example.com', display_name: 'New User', role: 'user' } })

@@ -11,7 +11,7 @@
         "id": "message_roundtrip",
         "label": "訊息往返",
         "focus": ["chat_input", "message_api", "sqlite", "agent", "event_bus", "sse", "chat_render"],
-        "note": "追蹤訊息建立、Agent 事件持久化與 SSE 呈現。"
+        "note": "依預算組合對話摘要與近期原文，透過 SSE 傳回工具進度和回答。"
       },
       {
         "id": "rag_branch",
@@ -23,7 +23,7 @@
         "id": "sql_branch",
         "label": "資料庫查詢分支",
         "focus": ["agent", "sql_workflow", "mssql"],
-        "note": "查詢計畫與 SQL 驗證通過後才透過 ODBC 執行。"
+        "note": "SQL 通過驗證後才查詢。大型結果暫存為 Parquet，僅限本次回覆使用。"
       }
     ]
   },
@@ -57,7 +57,7 @@
       "id": "sqlite",
       "type": "database",
       "label": "SQLite 業務資料",
-      "sublabel": "chat metadata",
+      "sublabel": "訊息與對話摘要",
       "stage": 1,
       "row": 2,
       "tag": "WAL",
@@ -67,7 +67,7 @@
       "id": "agent",
       "type": "backend",
       "label": "Akasha Agent Worker",
-      "sublabel": "預檢 + Agent",
+      "sublabel": "歷史摘要與預算",
       "stage": 2,
       "row": 0,
       "tag": "ThreadPool",
@@ -117,7 +117,7 @@
       "id": "sql_workflow",
       "type": "backend",
       "label": "Text-to-SQL",
-      "sublabel": "Plan → Validate → Execute",
+      "sublabel": "驗證查詢與結果分流",
       "stage": 3,
       "row": 3,
       "tag": "read query",
@@ -221,7 +221,7 @@
       "id": "sql_agent",
       "from": "agent",
       "to": "sql_workflow",
-      "label": "question / result",
+      "label": "預覽 / result_ref",
       "classification": "tool round-trip",
       "labelAt": [610, 390]
     },
@@ -280,10 +280,10 @@
     },
     {
       "dot": "violet",
-      "title": "工具資料界線",
+      "title": "ERP 查詢與文件檢索",
       "items": [
         "向量比對命中才執行 RAG，檔案與向量模型須相符",
-        "ERP Skill 載入查詢工具，SQL 最多修正兩次"
+        "小表回傳 Markdown，大表以 result_ref 供 Python 讀取"
       ]
     }
   ]

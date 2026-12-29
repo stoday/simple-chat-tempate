@@ -23,7 +23,7 @@
         "id": "agent_tools",
         "label": "Agent 工具分支",
         "focus": ["agent", "rag_engine", "file_store", "sql_workflow", "mssql"],
-        "note": "檢視文件檢索與受驗證 Text-to-SQL 兩條工具路徑。"
+        "note": "文件先做向量比對，ERP 透過 erp-query 查詢。Python 可讀取本輪完整大表。"
       }
     ]
   },
@@ -106,7 +106,7 @@
       "id": "sqlite",
       "type": "database",
       "label": "SQLite",
-      "sublabel": "chat / events / config",
+      "sublabel": "訊息、摘要、事件與設定",
       "tag": "WAL",
       "pos": [650, 620],
       "size": [160, 64]
@@ -115,7 +115,7 @@
       "id": "sql_workflow",
       "type": "backend",
       "label": "Text-to-SQL",
-      "sublabel": "Plan → Validate → Execute",
+      "sublabel": "驗證查詢與結果分流",
       "tag": "repair ≤ 2",
       "pos": [900, 620],
       "size": [170, 64]
@@ -131,12 +131,12 @@
   ],
   "connections": [
     { "id": "user_vue", "from": "user", "to": "vue", "label": "操作聊天介面", "variant": "emphasis", "labelAt": [170, 430] },
-    { "id": "vue_nginx", "from": "vue", "to": "nginx", "label": "同源 HTTPS", "variant": "emphasis" },
+    { "id": "vue_nginx", "from": "vue", "to": "nginx", "label": "同源 HTTP", "variant": "emphasis" },
     { "id": "nginx_fastapi", "from": "nginx", "to": "fastapi", "label": "/api + /chat_uploads", "variant": "emphasis", "labelAt": [610, 300] },
     { "id": "fastapi_agent", "from": "fastapi", "to": "agent", "label": "非同步產生回覆", "variant": "emphasis", "labelAt": [855, 430] },
     { "id": "agent_model", "from": "agent", "to": "model_provider", "label": "推論 / embeddings", "variant": "emphasis" },
     { "id": "config_fastapi", "from": "config", "to": "fastapi", "label": "啟動與部署設定", "variant": "dashed", "labelAt": [730, 240] },
-    { "id": "fastapi_sqlite", "from": "fastapi", "to": "sqlite", "label": "SQL：狀態與事件", "labelAt": [730, 520] },
+    { "id": "fastapi_sqlite", "from": "fastapi", "to": "sqlite", "label": "訊息、摘要與事件", "labelAt": [730, 520] },
     { "id": "fastapi_rag", "from": "fastapi", "to": "rag_engine", "label": "管理 RAG 索引" },
     { "id": "agent_rag", "from": "agent", "to": "rag_engine", "label": "documents_rag_tool" },
     { "id": "rag_files", "from": "rag_engine", "to": "file_store", "label": "原文與向量索引" },
@@ -154,7 +154,7 @@
     },
     {
       "dot": "emerald",
-      "title": "持久化 · v1.10.0 · 2026-12-22",
+      "title": "持久化 · v1.10.1 · 2026-12-29",
       "items": [
         "SQLite 保存業務狀態、message_event、LLM 與 MSSQL 設定",
         "同卷保存 SQLite、附件、RAG 文件與 ChromaDB"
@@ -164,8 +164,8 @@
       "dot": "violet",
       "title": "Agent 能力",
       "items": [
-        "管理員指定聊天模型與嵌入模型",
-        "文件先比對向量，ERP 由 Skill 載入查詢工具"
+        "Ollama 可設定上下文與工具預算",
+        "向量命中才查證文件，ERP 大表暫存為 Parquet"
       ]
     }
   ]
