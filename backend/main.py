@@ -35,6 +35,7 @@ from .rag_state import (
     set_indexed_files,
 )
 from .rag_router import select_documents
+from .live_answer import stream_answer
 from .streaming_events import (
     bounded_preview,
     TERMINAL_EVENT_TYPES,
@@ -71,7 +72,7 @@ bearer_scheme = HTTPBearer(auto_error=False)
 _config_data = {}
 _allowed_origins = ["http://localhost:5173"]  # 預設值
 _api_title = "SimpleChat Auth API"  # 預設值
-_api_version = "1.10.1"  # config.toml 無法載入時的版本
+_api_version = "1.10.2"  # config.toml 無法載入時的版本
 
 try:
     import tomli
@@ -1299,21 +1300,22 @@ def build_reply(
     agent = get_agent(stream=True)
     output_token = python_reply_output_dir.set(reply_output_dir)
     try:
-        result = agent(question=prompt, include_thinking=True)
-        print("end akasha")
+        response_text = ""
 
-        if not isinstance(result, str) and hasattr(result, "__iter__"):
-            full_text = ""
-            seen_tool_calls: set[str] = set()
-            for chunk in result:
-                for event_type, payload in translate_agent_event(chunk, seen_tool_calls):
+        def emit_answer(payload):
+            nonlocal response_text
+            if payload.get("replace"):
+                response_text = ""
+            response_text += payload["delta"]
+            result_queue.put(("event", ("answer_delta", payload)))
+
+        seen_tool_calls: set[str] = set()
+        for chunk in stream_answer(agent, prompt, emit_answer):
+            for event_type, payload in translate_agent_event(chunk, seen_tool_calls):
+                if event_type == "answer_delta":
+                    emit_answer(payload)
+                else:
                     result_queue.put(("event", (event_type, payload)))
-                    if event_type == "answer_delta":
-                        full_text += payload["delta"]
-            response_text = full_text
-        else:
-            response_text = str(result)
-            result_queue.put(("event", ("answer_delta", {"delta": response_text})))
     finally:
         python_reply_output_dir.reset(output_token)
 
@@ -1514,8 +1516,9 @@ async def run_assistant_reply(
                         event = append_event(event_conn, message_id, event_type, event_payload)
                         if event_type == "answer_delta":
                             event_conn.execute(
-                                "UPDATE message SET content = content || ? WHERE id = ? AND status = 'pending'",
-                                (event_payload["delta"], message_id),
+                                "UPDATE message SET content = CASE WHEN ? THEN ? ELSE content || ? END "
+                                "WHERE id = ? AND status = 'pending'",
+                                (bool(event_payload.get("replace")), event_payload["delta"], event_payload["delta"], message_id),
                             )
                         event_conn.commit()
                     finally:

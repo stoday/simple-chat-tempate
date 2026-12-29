@@ -26,7 +26,8 @@ export const applyAgentEvent = (message, event) => {
     executionEvents: [...(message.executionEvents || [])]
   }
   if (event.type === 'answer_delta') {
-    next.content = `${message.content || ''}${event.payload?.delta || ''}`
+    const prefix = event.payload?.replace ? '' : (message.content || '')
+    next.content = prefix + (event.payload?.delta || '')
   } else if (event.type === 'thinking') {
     next.thinkingStatus = event.payload?.text || ''
     next.executionEvents.push(event)

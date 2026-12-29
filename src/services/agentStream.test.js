@@ -92,6 +92,24 @@ describe('readSseEvents', () => {
 
 
 describe('applyAgentEvent', () => {
+  it('replaces a provisional tool preamble and resumes without duplicate text', () => {
+    let message = { id: '7', status: 'pending', content: '', lastSequence: 0 }
+    const send = (sequence, delta, replace = false) => {
+      message = applyAgentEvent(message, {
+        version: 1, message_id: 7, type: 'answer_delta', sequence, payload: { delta, replace }
+      })
+    }
+    send(1, '查詢中')
+    expect(message.content).toBe('查詢中')
+    send(2, '', true)
+    expect(message.content).toBe('')
+    send(3, '第一段')
+    send(3, '第一段')
+    expect(message.content).toBe('第一段')
+    send(4, '第二段')
+    expect(message.content).toBe('第一段第二段')
+  })
+
   it('deduplicates ordered events and preserves execution details with partial text', () => {
     const base = {
       id: '7',

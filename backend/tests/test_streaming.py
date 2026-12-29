@@ -50,6 +50,69 @@ def _wait_for_public_status(
     raise AssertionError(f"message {message_id} did not reach public status {expected}")
 
 
+def test_akasha_publishes_partial_text_before_model_finishes(client, monkeypatch):
+    import backend.main as main
+    from langchain_ollama import ChatOllama
+    from langchain_core.messages import AIMessageChunk
+    from langchain_core.outputs import ChatGenerationChunk
+
+    release = threading.Event()
+
+    def generate(self, messages, **kwargs):
+        yield ChatGenerationChunk(message=AIMessageChunk(content="第一段"))
+        yield ChatGenerationChunk(message=AIMessageChunk(content="，"))
+        assert release.wait(10)
+        yield ChatGenerationChunk(message=AIMessageChunk(content="第二段"))
+
+    monkeypatch.setattr(ChatOllama, "_stream", generate)
+    agent = main.akasha.agents(model=ChatOllama(model="gemma4:26b"), stream=True)
+    monkeypatch.setattr(main, "get_agent", lambda stream: agent)
+    _, _, _, token = bootstrap_admin_and_user(client)
+    cid = create_conversation(client, token, "逐段顯示")
+    headers = auth_header(token)
+    reply = client.post("/api/messages", data={"content": "測試", "conversation_id": cid}, headers=headers)
+    mid = reply.json()["reply"]["id"]
+    try:
+        deadline = time.monotonic() + 6
+        while time.monotonic() < deadline:
+            pending = _wait_for_public_status(client, token, cid, mid, "pending")
+            if pending["content"].startswith("第一段"):
+                break
+            time.sleep(0.05)
+        else:
+            pytest.fail("No visible text while Akasha was still generating")
+    finally:
+        release.set()
+    done = _wait_for_public_status(client, token, cid, mid, "completed")
+    assert done["content"] == "第一段，第二段"
+    replay = _parse_sse(client.get(f"/api/messages/{mid}/stream", headers=headers).text)
+    parts = [e["data"]["payload"]["delta"] for e in replay if e["data"]["type"] == "answer_delta"]
+    assert len(parts) >= 2
+    assert "".join(parts) == done["content"]
+
+
+def test_tool_turn_discards_preamble_and_ignores_nested_tokens():
+    from backend.live_answer import LiveAnswer
+    from langchain_core.messages import AIMessageChunk, ToolMessage
+
+    updates = [
+        (AIMessageChunk(content="查詢中"), {"langgraph_node": "model"}),
+        (AIMessageChunk(content="", tool_calls=[dict(name="sql", args={}, id="x")]), {"langgraph_node": "model"}),
+        (AIMessageChunk(content="private SQL"), {"langgraph_node": "tools"}),
+        (ToolMessage(content="result", tool_call_id="x"), {"langgraph_node": "tools"}),
+        (AIMessageChunk(content="答案"), {"langgraph_node": "model"}),
+    ]
+    class Graph:
+        def stream(self):
+            yield from updates
+
+    sent = []
+    live = LiveAnswer(Graph(), sent.append)
+    assert list(live.stream()) == updates
+    live.finish("答案")
+    assert sent == [{"delta": "查詢中"}, {"delta": "", "replace": True}, {"delta": "答案"}]
+
+
 def test_agent_events_stream_with_one_versioned_contract(client: TestClient, monkeypatch):
     import backend.main as main
 
