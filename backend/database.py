@@ -135,6 +135,13 @@ def init_db() -> None:
     with sqlite3.connect(DB_PATH) as conn:
         conn.execute("PRAGMA journal_mode=WAL;")
         conn.execute(USER_TABLE_SQL)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS role_restriction (
+                role TEXT PRIMARY KEY,
+                enabled INTEGER NOT NULL DEFAULT 0,
+                prompt TEXT NOT NULL
+            )
+        """)
         conn.execute(CONVERSATION_TABLE_SQL)
         conn.execute(CONVERSATION_SUMMARY_SQL)
         conn.execute(MESSAGE_TABLE_SQL)

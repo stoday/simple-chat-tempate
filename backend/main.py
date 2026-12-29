@@ -28,6 +28,7 @@ from pydantic import BaseModel, EmailStr, Field, validator
 from .database import get_connection, get_db, init_db, load_llm_config
 from .token_budget import AGENT_TIMEOUT_SECONDS, OLLAMA_CONTEXT, PROFILES, TOOL_PROFILES, budgeted, is_gemma26, is_ollama
 from .conversation_history import prepare_history
+from .role_policy import DEFAULT_EXAMPLE, ROLE_EXAMPLES, role_prompt
 from .rag_state import (
     get_index_status,
     get_indexed_files,
@@ -72,7 +73,7 @@ bearer_scheme = HTTPBearer(auto_error=False)
 _config_data = {}
 _allowed_origins = ["http://localhost:5173"]  # 預設值
 _api_title = "SimpleChat Auth API"  # 預設值
-_api_version = "1.10.2"  # config.toml 無法載入時的版本
+_api_version = "1.11.0"  # config.toml 無法載入時的版本
 
 try:
     import tomli
@@ -1236,12 +1237,15 @@ def build_reply(
     role = "未提供"
     if owner_user_id is not None:
         owner_row = db.execute(
-            "SELECT display_name, role FROM user WHERE id = ?",
+            "SELECT u.display_name, u.role, r.prompt FROM user u "
+            "LEFT JOIN role_restriction r ON r.role = u.role AND r.enabled = 1 WHERE u.id = ?",
             (owner_user_id,),
         ).fetchone()
         if owner_row:
             display_name = owner_row["display_name"] or display_name
             role = owner_row["role"] or role
+            if reply is not None and owner_row["prompt"]:
+                reply.restriction = role_prompt(role, owner_row["prompt"])
 
     # 獲取本對話中所有已上傳的檔案資訊 (支援歷史檔案問答)
     available_files_rows = db.execute(
@@ -2167,6 +2171,48 @@ def test_mssql_config(
         return MssqlTestResponse(ok=True, detail="Connection successful.")
     except Exception as exc:
         return MssqlTestResponse(ok=False, detail=f"Connection failed: {exc}")
+
+
+class RoleRestriction(BaseModel):
+    role: str
+    enabled: bool
+    prompt: str = Field(max_length=2000)
+
+
+@app.get("/api/admin/role-restrictions")
+def list_role_restrictions(
+    db: sqlite3.Connection = Depends(get_db),
+    current_user: UserResponse = Depends(get_current_user),
+):
+    require_admin(current_user)
+    saved = {row["role"]: row for row in db.execute("SELECT * FROM role_restriction")}
+    result = []
+    for role in _load_app_config()["roles"]["allowed"]:
+        example = ROLE_EXAMPLES.get(role, DEFAULT_EXAMPLE)
+        row = saved.get(role)
+        result.append(dict(role=role, example=example, enabled=bool(row and row["enabled"]),
+                           prompt=row["prompt"] if row else example))
+    return result
+
+
+@app.patch("/api/admin/role-restrictions")
+def save_role_restriction(
+    payload: RoleRestriction,
+    db: sqlite3.Connection = Depends(get_db),
+    current_user: UserResponse = Depends(get_current_user),
+) -> RoleRestriction:
+    require_admin(current_user)
+    if payload.role not in _load_app_config()["roles"]["allowed"]:
+        raise HTTPException(status_code=400, detail="角色無效，請重新載入設定。")
+    payload.prompt = payload.prompt.strip()
+    if payload.enabled and not payload.prompt:
+        raise HTTPException(status_code=400, detail="啟用時請填寫限制說明。")
+    db.execute("""
+        INSERT INTO role_restriction (role, enabled, prompt) VALUES (?, ?, ?)
+        ON CONFLICT(role) DO UPDATE SET enabled = excluded.enabled, prompt = excluded.prompt
+    """, (payload.role, payload.enabled, payload.prompt))
+    db.commit()
+    return payload
 
 
 @app.get("/api/admin/llm-config", response_model=LlmConfigResponse)

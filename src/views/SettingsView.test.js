@@ -48,6 +48,56 @@ beforeEach(() => {
   apiClient.get.mockResolvedValue({ data: [] })
 })
 
+it('keeps drafts separate, restores examples and saves only the selected role', async () => {
+  const data = ['user', 'sale'].map(role => ({ role, enabled: false, prompt: role, example: role }))
+  apiClient.get.mockImplementation(async url => ({ data: url === '/admin/role-restrictions' ? data : [] }))
+  apiClient.patch.mockImplementation(async (_, payload) => ({ data: payload }))
+  await openSettings()
+  const form = wrapper.get('form[aria-label="角色限制設定"]')
+  const prompt = form.get('textarea')
+  expect(prompt.element.value).toBe('user')
+  await prompt.setValue('draft')
+  await form.get('select').setValue('sale')
+  expect(prompt.element.value).toBe('sale')
+  await form.get('input').setValue(true)
+  await prompt.setValue('   ')
+  expect(form.get('[type=submit]').element.disabled).toBe(true)
+  await prompt.setValue('禁止查詢成本')
+  await form.trigger('submit')
+  await flushPromises()
+  expect(apiClient.patch).toHaveBeenCalledWith('/admin/role-restrictions',
+    { role: 'sale', enabled: true, prompt: '禁止查詢成本' })
+  await form.findAll('button')[0].trigger('click')
+  expect(prompt.element.value).toBe('sale')
+  await form.findAll('button')[1].trigger('click')
+  expect(prompt.element.value).toBe('禁止查詢成本')
+  await form.get('select').setValue('user')
+  expect(prompt.element.value).toBe('draft')
+})
+
+it('preserves the draft when saving fails and allows retrying', async () => {
+  const rule = { role: 'user', prompt: '原設定', example: '範例', enabled: true }
+  apiClient.get.mockImplementation(async url => ({ data: url === '/admin/role-restrictions' ? [rule] : [] }))
+  apiClient.patch.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce({ data: { ...rule, prompt: '新設定' } })
+  await openSettings()
+  const form = wrapper.get('form[aria-label="角色限制設定"]')
+  await form.get('textarea').setValue('新設定')
+  await form.trigger('submit')
+  await flushPromises()
+  expect(form.text()).toContain('儲存失敗')
+  expect(form.get('textarea').element.value).toBe('新設定')
+  await form.trigger('submit')
+  await flushPromises()
+  expect(form.text()).toContain('已儲存')
+})
+
+it('does not fetch role restrictions for regular users', async () => {
+  auth.user.role = 'user'
+  await openSettings()
+  expect(wrapper.text()).not.toContain('角色限制設定')
+  expect(apiClient.get).not.toHaveBeenCalledWith('/admin/role-restrictions')
+})
+
 afterEach(() => {
   wrapper?.unmount()
   vi.restoreAllMocks()
@@ -195,7 +245,7 @@ describe('settings user management', () => {
   })
 
   it('removes a user from the list after a confirmed deletion', async () => {
-    apiClient.get.mockResolvedValue({ data: [{ id: 2, email: 'delete@example.com', display_name: 'Delete Me', role: 'user' }] })
+    apiClient.get.mockImplementation(async url => ({ data: url === '/users' ? [{ id: 2, email: 'delete@example.com', display_name: 'Delete Me', role: 'user' }] : [] }))
     apiClient.delete.mockResolvedValue({ data: { detail: 'User deleted' } })
     vi.spyOn(window, 'confirm').mockReturnValue(true)
     await openSettings()
@@ -207,7 +257,7 @@ describe('settings user management', () => {
   })
 
   it('keeps the user when deletion is cancelled', async () => {
-    apiClient.get.mockResolvedValue({ data: [{ id: 2, email: 'keep@example.com', role: 'user' }] })
+    apiClient.get.mockImplementation(async url => ({ data: url === '/users' ? [{ id: 2, email: 'keep@example.com', role: 'user' }] : [] }))
     vi.spyOn(window, 'confirm').mockReturnValue(false)
     await openSettings()
     await wrapper.get('button[aria-label="刪除使用者"]').trigger('click')

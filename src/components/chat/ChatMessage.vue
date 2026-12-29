@@ -1,6 +1,8 @@
 <script setup>
 import { computed, onMounted, watch, nextTick, ref } from 'vue'
 import MarkdownIt from 'markdown-it'
+import ToolValue from './ToolValue.vue'
+import { copyCode } from './copyCode'
 import hljs from 'highlight.js'
 import 'highlight.js/styles/atom-one-dark.css' // Premium dark theme
 
@@ -118,16 +120,6 @@ const hasVisibleContent = computed(() => {
   return content.length > 0 || hasFiles || !!props.message.thinkingStatus || executionEvents.value.length > 0
 })
 const hidePendingPlaceholder = computed(() => isPendingAssistant.value && !hasVisibleContent.value)
-
-const formatExecutionValue = (value) => {
-  if (value == null) return ''
-  if (typeof value === 'string') return value
-  try {
-    return JSON.stringify(value, null, 2)
-  } catch (_error) {
-    return String(value)
-  }
-}
 
 const workflowStageLabels = {
   planning: '分析查詢需求',
@@ -269,30 +261,6 @@ const getFileName = (url) => {
 // 元件級的 container ref，避免使用 document.querySelector 全域選取
 const containerRef = ref(null)
 
-async function copyCode(code) {
-  try {
-    if (navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(code.textContent || '')
-      return true
-    }
-  } catch {
-    // Try copying a selection when the Clipboard API is denied.
-  }
-
-  const selection = document.getSelection()
-  if (!selection) return false
-  selection.selectAllChildren(code)
-  try {
-    if (document.execCommand?.('copy')) {
-      selection.removeAllRanges()
-      return true
-    }
-  } catch {
-    // Leave the source selected for manual copying.
-  }
-  return false
-}
-
 // 將複製按鈕加到每個 code block 的右上角（只在本元件內尋找）
 function addCopyButtons() {
   const container = containerRef.value
@@ -402,9 +370,9 @@ watch(renderedContent, async () => {
               <span v-if="event.payload?.status" class="execution-event-status">{{ formatExecutionStatus(event.payload.status) }}</span>
               <span v-if="event.payload?.call_id" class="execution-call-id">{{ event.payload.call_id }}</span>
             </div>
-            <pre v-if="event.type === 'thinking'">{{ event.payload?.text }}</pre>
-            <pre v-else-if="event.type === 'tool_call'">{{ formatExecutionValue(event.payload?.arguments) }}</pre>
-            <pre v-else-if="event.type === 'tool_result'">{{ formatExecutionValue(event.payload?.result) }}</pre>
+            <ToolValue v-if="event.type === 'thinking'" :value="event.payload?.text" />
+            <ToolValue v-else-if="event.type === 'tool_call'" :value="event.payload?.arguments" />
+            <ToolValue v-else-if="event.type === 'tool_result'" :value="event.payload?.result" />
           </div>
         </div>
       </details>
@@ -477,6 +445,7 @@ watch(renderedContent, async () => {
 }
 
 .message-bubble {
+  min-width: 0;
   padding: var(--space-4) var(--space-6);
   border-radius: var(--radius-lg);
   max-width: 85%;
@@ -550,6 +519,7 @@ watch(renderedContent, async () => {
 
 .execution-timeline {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 1px;
   border-top: 1px solid var(--border-light);
 }
@@ -561,6 +531,8 @@ watch(renderedContent, async () => {
 
 .execution-event-title {
   display: flex;
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
   justify-content: space-between;
   gap: var(--space-3);
   color: #fff;
@@ -579,14 +551,6 @@ watch(renderedContent, async () => {
   font-family: monospace;
   font-size: 0.72rem;
   font-weight: 400;
-}
-
-.execution-event pre {
-  margin: var(--space-2) 0 0;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  color: var(--text-secondary);
-  font-size: 0.78rem;
 }
 
 .stopped-status {

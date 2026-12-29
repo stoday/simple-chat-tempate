@@ -3,7 +3,7 @@ import sqlite3
 import pytest
 
 from backend.conversation_history import prepare_history
-from backend.database import CONVERSATION_SUMMARY_SQL, MESSAGE_TABLE_SQL
+from backend.database import CONVERSATION_SUMMARY_SQL, MESSAGE_EVENT_TABLE_SQL, MESSAGE_TABLE_SQL
 from backend.token_budget import PROFILES, estimate
 
 
@@ -11,7 +11,7 @@ from backend.token_budget import PROFILES, estimate
 def db():
     connection = sqlite3.connect(":memory:")
     connection.row_factory = sqlite3.Row
-    connection.executescript(MESSAGE_TABLE_SQL + CONVERSATION_SUMMARY_SQL)
+    connection.executescript(MESSAGE_TABLE_SQL + CONVERSATION_SUMMARY_SQL + MESSAGE_EVENT_TABLE_SQL)
     yield connection
     connection.close()
 
@@ -31,6 +31,19 @@ def history(db, summarize, *, conversation=1, current=None, report=None, **optio
     result = prepare_history(db, conversation, current, cfg, summarize, report or (lambda _: None))
     assert estimate(result) <= cfg["history_tokens"]
     return result
+
+
+def test_history_marks_only_completed_erp_queries(db):
+    add(db, "產品售價", "1000 元")
+    add(db, "另一筆", "查詢失敗")
+    db.executemany(
+        """INSERT INTO message_event(message_id, sequence, event_type, payload_json, created_at)
+           VALUES (?, 1, 'workflow_stage', ?, datetime('now'))""",
+        [(2, '{"stage":"execution","status":"completed"}'), (4, '{"stage":"execution","status":"failed"}')],
+    )
+    text = history(db, None)
+    assert "AI（本輪曾查詢 ERP，請區分各數值來源）: 1000 元" in text
+    assert "AI: 查詢失敗" in text
 
 
 def test_incremental_by_rounds_then_reuse_and_isolation(db):

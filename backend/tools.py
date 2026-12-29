@@ -30,6 +30,7 @@ class SqlReply:
     question: str
     results: dict[str, Future[str]] = field(default_factory=dict)
     tables: SqlTables = field(default_factory=SqlTables)
+    restriction: str = ""
 
 
 sql_reply: ContextVar[SqlReply | None] = ContextVar(
@@ -167,6 +168,8 @@ def upload_file_qa(file_paths: str, question: str) -> str:
         verbose=True
     )
 
+    if _role_restriction():
+        ask_obj.system_prompt = _with_role_restriction(ask_obj.system_prompt)
     response = ask_obj(prompt=question, info=paths)
     return response
 
@@ -375,7 +378,18 @@ check_rules_tool = akasha.create_tool(
 )
 
 
+class RoleQueryDenied(Exception):
+    """The SQL model declined the request before execution."""
+
+
 def _call_sql_stage_agent(agent, prompt: str) -> str:
+    text = _sql_stage_text(agent, prompt)
+    if _role_restriction() and "ROLE_QUERY_DENIED" in text:
+        raise RoleQueryDenied("目前角色不允許使用 ERP 資料處理此項要求。")
+    return text
+
+
+def _sql_stage_text(agent, prompt: str) -> str:
     result = agent(question=prompt)
     if isinstance(result, str):
         return result
@@ -418,7 +432,21 @@ def _configured_agent_model(cfg: dict):
                          max_output_tokens=cfg["max_output_tokens"])
 
 
+def _role_restriction() -> str:
+    reply = sql_reply.get()
+    return reply.restriction if reply else ""
+
+
+def _with_role_restriction(prompt: str) -> str:
+    return "\n\n".join(filter(None, (prompt, _role_restriction())))
+
+
 def _build_sql_stage_agent(cfg: dict, system_prompt: str):
+    if _role_restriction():
+        system_prompt = _with_role_restriction(system_prompt) + (
+            "\n此階段的資料來源是 ERP。若觸犯角色限制，優先於格式規定，"
+            "只輸出 ROLE_QUERY_DENIED，不得產生查詢計畫或 SQL。"
+        )
     cfg = budgeted(cfg, output_limit=cfg.get("sql_output_tokens", 4096))
     return akasha.agents(
         tools=[],
@@ -1020,6 +1048,8 @@ def documents_rag_function(query: str, cfg: dict, chunks) -> str:
         keep_logs=False,
         verbose=False,
     )
+    if _role_restriction():
+        rag.system_prompt = _with_role_restriction(rag.system_prompt)
     return rag(data_source=chunks, prompt=query)
 
 
@@ -1107,7 +1137,7 @@ def build_agent(stream: bool = False):
         skills=skills,
         model=_configured_agent_model(cfg),
         temperature=cfg["temperature"],
-        system_prompt="\n\n".join(filter(None, (system_prompt, _CHAT_ROUTING_PROMPT))),
+        system_prompt="\n\n".join(filter(None, (system_prompt, _CHAT_ROUTING_PROMPT, _role_restriction()))),
         language='zh',
         verbose=True,
         keep_logs=True,

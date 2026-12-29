@@ -66,7 +66,12 @@ def prepare_history(db, conversation_id, current_id, cfg, summarize, report):
     previous = saved["summary"] if saved else ""
     cursor = saved["through_message_id"] if saved else 0
     rows = db.execute(
-        """SELECT id, sender_type, content, status FROM message
+        """SELECT id, sender_type, content, status,
+                  EXISTS (SELECT 1 FROM message_event e
+                          WHERE e.message_id = message.id AND e.event_type = 'workflow_stage'
+                            AND json_extract(e.payload_json, '$.stage') = 'execution'
+                            AND json_extract(e.payload_json, '$.status') = 'completed') AS used_erp
+           FROM message
            WHERE conversation_id=? AND id > ? AND (? IS NULL OR id < ?)
            ORDER BY id DESC LIMIT ?""",
         (conversation_id, cursor, current_id, current_id, -1 if enabled else rounds * 2),
@@ -75,8 +80,12 @@ def prepare_history(db, conversation_id, current_id, cfg, summarize, report):
     # Never checkpoint across an unfinished reply, even if another tab sends a question.
     pending = next((r["id"] for r in rows if r["status"] == "pending"), None)
     rows = [r for r in rows if r["status"] == "completed" and r["content"].strip()]
-    lines = [("使用者" if r["sender_type"] == "user" else "AI") + ": " + r["content"].strip()
-             for r in rows]
+    lines = []
+    for row in rows:
+        speaker = "使用者" if row["sender_type"] == "user" else "AI"
+        if row["used_erp"]:
+            speaker += "（本輪曾查詢 ERP，請區分各數值來源）"
+        lines.append(f"{speaker}: {row['content'].strip()}")
     if not ollama:
         return "\n".join(lines)
     if not enabled:

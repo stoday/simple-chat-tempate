@@ -20,6 +20,45 @@ const roleOptions = computed(() => {
 })
 const roleLabel = (role) => ({ admin: '管理員', user: '使用者' })[role] || role
 
+const restrictions = ref([])
+const selectedRole = ref('')
+const activeRule = computed(() => restrictions.value.find(rule => rule.role === selectedRole.value))
+const savingRule = ref(false)
+const restrictionError = ref('')
+const restrictionPath = '/admin/role-restrictions'
+
+async function loadRestrictions() {
+  restrictionError.value = ''
+  try {
+    const { data } = await apiClient.get(restrictionPath)
+    restrictions.value = data.map(({ role, enabled, prompt, example }) => ({
+      role, enabled, prompt, example, saved: { enabled, prompt },
+    }))
+    selectedRole.value = (data.find(rule => rule.role === 'user') || data[0])?.role
+  } catch {
+    restrictionError.value = '無法載入角色限制設定。'
+  }
+}
+
+async function saveRestriction() {
+  const rule = activeRule.value
+  if (!rule || savingRule.value || (rule.enabled && !rule.prompt.trim())) return
+  savingRule.value = true
+  rule.notice = null
+  try {
+    const { data } = await apiClient.patch(restrictionPath, {
+      role: rule.role, enabled: rule.enabled, prompt: rule.prompt.trim(),
+    })
+    Object.assign(rule, data)
+    rule.saved = { enabled: data.enabled, prompt: data.prompt }
+    rule.notice = { type: 'success', text: '已儲存，下一次提問生效。' }
+  } catch {
+    rule.notice = { type: 'error', text: '儲存失敗，請再試一次。' }
+  } finally {
+    savingRule.value = false
+  }
+}
+
 const accountForm = reactive({
   email: '',
   displayName: '',
@@ -318,6 +357,7 @@ const loadLlmConfig = async () => {
 
 onMounted(() => {
   if (isAdmin.value) {
+    loadRestrictions()
     loadUsers()
     loadRagFiles()
     loadRagIndexStatus()
@@ -327,6 +367,8 @@ onMounted(() => {
 })
 
 watch(isAdmin, (value) => {
+  if (value) loadRestrictions()
+  else restrictions.value = []
   if (value && users.value.length === 0) {
     loadUsers()
   }
@@ -751,6 +793,50 @@ const testEmbeddingModel = async () => {
     <section v-if="isAdmin" class="card">
       <div class="section-header">
         <div>
+          <h2>角色限制設定</h2>
+          <p>範例只限制 ERP 資料的使用。啟用並儲存後生效，已儲存的規則可按「載入範例」更新。</p>
+        </div>
+      </div>
+      <p v-if="restrictionError" class="status error" role="alert">
+        {{ restrictionError }}
+        <button class="btn btn-ghost" @click="loadRestrictions">重新載入</button>
+      </p>
+      <form v-else-if="activeRule" class="form-grid" aria-label="角色限制設定" @submit.prevent="saveRestriction">
+        <label>選擇角色
+          <select v-model="selectedRole" :disabled="savingRule">
+            <option v-for="rule in restrictions" :key="rule.role" :value="rule.role">
+              {{ roleLabel(rule.role) }} · {{ rule.saved.enabled ? '已啟用' : '未啟用' }}
+              {{ rule.enabled !== rule.saved.enabled || rule.prompt !== rule.saved.prompt ? '（未儲存）' : '' }}
+            </option>
+          </select>
+        </label>
+        <label class="rule-toggle">
+          <input type="checkbox" v-model="activeRule.enabled" :disabled="savingRule" @change="activeRule.notice = null" />
+          啟用角色限制
+        </label>
+        <label class="full-width">限制說明
+          <textarea v-model="activeRule.prompt" rows="5" maxlength="2000" :disabled="savingRule"
+            @input="activeRule.notice = null" placeholder="請說明限制的資料來源與事項，例如禁止用 ERP 資料計算毛利率"></textarea>
+          <span class="field-help">{{ activeRule.prompt.length }} / 2000 字 · 未指定資料來源時，限制適用所有來源。提示詞無法保證阻擋所有行為，敏感資料仍需存取權限保護。</span>
+          <span v-if="activeRule.enabled && !activeRule.prompt.trim()" role="alert">啟用時請填寫限制說明。</span>
+        </label>
+        <div class="full-width rule-actions">
+          <button type="button" class="btn btn-ghost" :disabled="savingRule"
+            @click="activeRule.prompt = activeRule.example; activeRule.notice = null">載入範例</button>
+          <button type="button" class="btn btn-ghost" :disabled="savingRule"
+            @click="Object.assign(activeRule, activeRule.saved); activeRule.notice = null">取消變更</button>
+          <button class="btn btn-primary" type="submit" :disabled="savingRule || (activeRule.enabled && !activeRule.prompt.trim())">
+            {{ savingRule ? '儲存中…' : '儲存角色限制' }}
+          </button>
+          <span v-if="activeRule.notice" role="status" :class="['status', activeRule.notice.type]">{{ activeRule.notice.text }}</span>
+        </div>
+      </form>
+      <p v-else class="field-help">{{ selectedRole === undefined ? '尚未設定角色。' : '載入中…' }}</p>
+    </section>
+
+    <section v-if="isAdmin" class="card">
+      <div class="section-header">
+        <div>
           <h2>RAG 檔案庫</h2>
           <p>上傳供檢索使用的知識檔案，並管理現有資源。</p>
         </div>
@@ -1006,6 +1092,16 @@ const testEmbeddingModel = async () => {
 .full-width {
   grid-column: 1 / -1;
 }
+
+.rule-toggle, .rule-actions {
+  display: flex;
+  flex-flow: row wrap;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.rule-toggle input { width: auto; }
+.rule-toggle { align-self: end; min-height: 2.5rem; }
 
 .app-version {
   display: inline-block;

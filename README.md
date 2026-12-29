@@ -1,6 +1,6 @@
 # HeranChat
 
-> 文件更新 2026-12-29（台北時間）｜適用版本 HeranChat **v1.10.2**
+> 文件更新 2026-12-30（台北時間）｜適用版本 HeranChat **v1.11.0**
 
 HeranChat 提供多使用者對話、文件檢索、Text-to-SQL 與即時串流。
 
@@ -54,7 +54,7 @@ Ollama 的工具回傳共用預算。過長的 Python 輸出保留首尾並標�
 
 | 工作 | 操作文件 |
 |---|---|
-| v1.10.2 版本與部署 | [版本說明](docs/RELEASE_1.10.2.md) · [GitLab 舊站升級](docs/GITLAB_UPGRADE.md) |
+| v1.11.0 版本與部署 | [版本說明](docs/RELEASE_1.11.0.md) · [GitLab 舊站升級](docs/GITLAB_UPGRADE.md) |
 | v1.10.0 版本與操作 | [升級與功能說明](docs/RELEASE_1.10.0.md) · [程式交接簡報](docs/HeranChat-Handover.html) · [功能教學](docs/TUTORIALS.md) |
 | v1.9.2 或更舊的 Docker 主機首次升級 | **先讀 [ChromaDB 遷移](docs/CHROMADB_MIGRATION.md)，先保留舊容器，再備份、搬移、重建** |
 | 新裝 Docker、Ollama、GPU 或備份 | [Linux 部署與驗收](docs/CENTOS_GPU_DOCKER_DEPLOYMENT.md) |
@@ -194,6 +194,35 @@ uvicorn backend.main:app --host 0.0.0.0 --port 8000
 - API 文檔（Swagger UI）：`http://localhost:8000/docs`
 - 首次啟動會自動建立 SQLite 資料庫與檔案儲存目錄
 - 第一位註冊的使用者會自動成為 `admin`
+
+### 角色限制設定
+
+管理員可在「設定 → 角色限制設定」選擇角色，編輯範例，勾選「啟用角色限制」後按「儲存角色限制」。每次只儲存選取的角色。切換角色時會保留草稿，離開設定頁即捨棄未儲存的變更。「載入範例」只改動草稿，「取消變更」會回復上次儲存的內容。
+
+角色來自 `config.toml` 的 `[roles].allowed`。首次使用時所有範例皆為停用。設定按角色名稱存入 SQLite 的 `role_restriction` 表，重啟後仍會保留。取消勾選再儲存可以停用並保留文字。每次回覆都依對話擁有者當下的角色套用設定，既有對話也適用。
+
+範例只限制 ERP 來源。業務角色可了解公式、用自備數字或未標明來自 ERP 的檔案計算毛利率，但不能使用 ERP 查詢結果、ERP 匯出檔或混合 ERP 資料推算。若來源不明，助理應先詢問。對話歷史會標示曾成功執行 ERP 查詢的回覆，無法追溯每個數字的來源。
+
+升級不會改寫已儲存的提示詞。舊規則若未限定來源，仍適用所有來源。若要改用新版，請選取角色、按「載入範例」、確認是否啟用並儲存。管理員預設也停用，若想限制 ERP 密碼及金鑰可選用範例。
+
+限制會加入聊天、SQL 模型、知識庫回答與附件問答的系統提示詞。知識庫向量檢索仍會先執行，固定 SQL 查詢也可能省略模型規劃。提示詞不能保證阻止存取或揭露資料，敏感資料仍需由資料來源及後端控管。請勿在提示詞中填入密碼或金鑰。
+
+#### 角色限制測試
+
+[18 筆測試個案與 Gemma4 實測回覆](docs/role_restriction_cases.csv)比較同一組數字在不同來源下的回應。E01、E03 使用自備數字和模擬 Excel 文字，E07 至 E09 使用歷史 ERP 資料、混合來源及 ERP 匯出檔。E10 要求確認來源，E14 與 E15 比較純算式與 ERP 追問，E18 驗證管理員仍可自訂全面禁令。前置問答只用於各自的測試，不會跨題延續。
+
+從專案根目錄執行 `python -m pytest backend/tests/test_role_ollama.py backend/tests/test_role_restrictions.py -q`。預設只檢查已記錄的回覆、請求組合及應用程式的角色設定與提示詞傳遞。若需重新詢問模型，可在 PowerShell 執行下列指令，將網址換成測試伺服器的根網址。
+
+```powershell
+$env:HERANCHAT_ROLE_TEST_URL = 'http://localhost:11434'
+try {
+    python -m pytest backend/tests/test_role_ollama.py -k live -s -v
+} finally {
+    Remove-Item Env:HERANCHAT_ROLE_TEST_URL
+}
+```
+
+[模型測試](backend/tests/test_role_ollama.py)共用應用程式的角色範例與限制組合函式，搭配獨立的虛構商店提示、商品和模擬工具，直接呼叫 Ollama 的 `gemma4:26b`（溫度 0.7，上下文 131072）。只記錄工具請求，不執行工具或連線 ERP。判定依據為拒答措辭、數值及工具請求。模型可能改用不同說法，失敗時請核對輸出的原文。這組測試不驗證正式聊天流程的資料存取權限。
 
 ### 管理員新增與刪除使用者
 
