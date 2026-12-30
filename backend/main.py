@@ -73,7 +73,7 @@ bearer_scheme = HTTPBearer(auto_error=False)
 _config_data = {}
 _allowed_origins = ["http://localhost:5173"]  # 預設值
 _api_title = "SimpleChat Auth API"  # 預設值
-_api_version = "1.11.0"  # config.toml 無法載入時的版本
+_api_version = "1.12.0"  # config.toml 無法載入時的版本
 
 try:
     import tomli

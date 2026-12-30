@@ -107,6 +107,9 @@ def _canonical_plan_identifier(value: Any) -> Any:
     return text.split(".")[-1] if "." in text else text
 
 
+_NAMED_SALESPERSON = "smrta_002 <> N'其他'"
+
+
 def normalise_query_plan(
     plan: Mapping[str, Any], *, question: str = "", reference_date: date | None = None
 ) -> dict[str, Any]:
@@ -204,6 +207,16 @@ def normalise_query_plan(
                     normalised[field] = [
                         "smrta_001" if value == "code" else value for value in normalised[field]
                     ]
+            # Exclude the pooled account before TOP so it cannot displace a person.
+            if (
+                normalised.get("top")
+                and isinstance(normalised.get("group_by"), list)
+                and "smrta_001" in normalised["group_by"]
+                and ("其他" not in question or re.search(r"(?:不含|排除|不包括)\s*[「『【“']?其他", question))
+                and isinstance(normalised.get("filters"), list)
+                and _NAMED_SALESPERSON not in normalised["filters"]
+            ):
+                normalised["filters"] = [*normalised["filters"], _NAMED_SALESPERSON]
 
     base_table = _short_table_name(normalised.get("base_table"))
     if base_table:
@@ -341,6 +354,8 @@ def _normalise_sql(sql: str) -> str:
 
 
 def _condition_present(sql: str, condition: str) -> bool:
+    if condition == _NAMED_SALESPERSON:
+        return bool(re.search(r"(?:\bsmrta_002\b|\[smrta_002\])\s*(?:<>|!=)\s*N'其他'", sql, re.I))
     match = re.fullmatch(r"([a-zA-Z_][\w]*)\s*(=|<>|>=|<=|>|<)\s*(.+)", condition.strip())
     if not match:
         return _normalise_sql(condition) in _normalise_sql(sql)

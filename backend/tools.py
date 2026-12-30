@@ -769,6 +769,17 @@ Output only the corrected SQL query, without a description of the changes.
         "repair_attempts": result.repair_attempts,
         **dict(result.execution),
     }
+    # date_range is half-open. Comparisons may contain gaps between periods.
+    bounds = result.plan.get("date_range") or {}
+    if not result.plan.get("comparison_periods") and bounds.get("column"):
+        try:
+            start = date.fromisoformat(str(bounds.get("start")))
+            end = date.fromisoformat(str(bounds.get("end")))
+        except ValueError:
+            pass
+        else:
+            if start < end:
+                payload["display_period"] = f"{start} 至 {end - timedelta(days=1)}（含首尾兩日）"
     chart_request = _CHART_REQUEST.search(original_question)
     if payload.get("no_data"):
         payload.update(
@@ -776,6 +787,12 @@ Output only the corrected SQL query, without a description of the changes.
             instruction="查詢已完成，指定條件下查無資料。直接說明，不能推論為零或改寫條件重查。"
                         "略過依賴此資料的圖表，仍需完成使用者要求的其他獨立任務，例如網路搜尋。",
         )
+        if "wmmta_ud012" in (result.plan.get("group_by") or []):
+            payload["instruction"] += (
+                "請明示本次條件下沒有可供統計的產品別資料，無法判斷各類別的銷售排名。"
+                "不能推論沒有銷售、主檔全部空白或自行猜測分類。"
+                "若提及 smdoa_stus='S'，請稱為已過帳，勿稱為已結案。"
+            )
     elif payload.get("result_ref") and chart_request and not chart_request["negated"]:
         payload["instruction"] += "下一步使用完整資料繪製 PNG。"
     elif payload["ok"] and payload.get("result_markdown") and chart_request and not chart_request["negated"]:
@@ -795,7 +812,7 @@ database_query_tool = akasha.create_tool(
         "可直接用工具查詢。未指明通路、門市等維度時，「哪個銷路最好」指產品銷售排行。"
         "傳入完整原問句，包括問號後的月份或其他限制，以及對話中已明確的期間、指標、比較範圍、筆數。"
         "工具會套用業務定義、規劃並執行查詢。若採預設，回答時說明是近三個月的銷售額。"
-        "回答若引用查詢區間的日期上界，請用自然語言註明「不含結束日」。"
+        "說明查詢期間時直接引用 display_period，該期間已包含最後一天。只有原始 date_range.end 是不含的上界。"
         "查單一資料表的最新日期或總筆數也使用此工具。"
         "回答資料表日期時，說明取得的是建立日、修改日或其他日期。"
         "僅在需要禾聯實際資料時使用。"

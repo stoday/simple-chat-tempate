@@ -192,6 +192,22 @@ def test_normalise_query_plan_includes_reference_day_for_rolling_periods(questio
     assert result["date_range"]["end"] == expected_end
 
 
+def test_individual_sales_ranking_excludes_pool_before_top():
+    plan = valid_plan()
+    plan.update(entity_key=["code"], group_by=["code"], metric="SUM(smdob_005)", top=5)
+    plan["joins"].append({"table": "smrta", "join_type": "inner", "keys": ["ent", "site", "code"]})
+    ranked = normalise_query_plan(plan, question="今年業績最好的五名業務")
+    assert "smrta_002 <> N'其他'" in ranked["filters"]
+    sql = "SELECT TOP 5 s.smrta_001 FROM smrta s WHERE s.smrta_002 <> ''"
+    assert any("其他" in issue for issue in validate_sql(sql, ranked))
+    for predicate in ("s.smrta_002 <> N'其他'", "[s].[smrta_002] != N'其他'"):
+        assert not any("其他" in issue for issue in validate_sql(sql + " AND " + predicate, ranked))
+    excluded = normalise_query_plan(plan, question="業績前五名業務，不含其他")
+    assert excluded["filters"] == ranked["filters"]
+    for question in ("業務排行含其他", "列出其他類別的業務業績"):
+        assert normalise_query_plan(plan, question=question)["filters"] == plan["filters"]
+
+
 def test_normalise_query_plan_uses_physical_salesperson_key():
     plan = valid_plan()
     plan["entity_key"] = ["code"]

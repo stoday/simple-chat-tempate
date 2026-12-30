@@ -4,6 +4,35 @@ from unittest.mock import Mock
 import pytest
 
 
+@pytest.mark.parametrize("end,expected", [
+    ("2024-03-01", "2024-02-01 至 2024-02-29（含首尾兩日）"),
+    ("2024-02-01", None),
+    (None, None),
+])
+def test_erp_display_period_preserves_exclusive_sql_boundary(client, monkeypatch, end, expected):
+    from backend import tools
+
+    plan = {"date_range": {"column": "smdoa_pstdt", "start": "2024-02-01", "end": end}}
+    result = Mock(plan=plan, sql="SELECT 1", repair_attempts=0, execution={"ok": True})
+    monkeypatch.setattr(tools, "run_sql_workflow", Mock(return_value=result))
+    data = json.loads(tools.database_query_function("二月銷售額"))
+    assert data["plan"] == plan
+    assert data.get("display_period") == expected
+
+
+def test_empty_category_ranking_explains_evidence_limit(client, monkeypatch):
+    from backend import tools
+
+    result = Mock(plan={"group_by": ["wmmta_ud012"]}, sql="SELECT 1", repair_attempts=0,
+                  execution={"ok": True, "no_data": True})
+    run = Mock(return_value=result)
+    monkeypatch.setattr(tools, "run_sql_workflow", run)
+    data = json.loads(tools.database_query_function("主要收入來自哪個產品類別？"))
+    assert "無法判斷" in data["instruction"] and "產品別" in data["instruction"]
+    assert not data["retryable"]
+    run.assert_called_once()
+
+
 @pytest.mark.parametrize("model", ["ollama:gemma4:26b", "ollama:http://localhost:11434@qwen3:8b",
                                    "ollama:gemma2:27b"])
 def test_all_ollama_models_share_context(monkeypatch, model):
