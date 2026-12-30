@@ -78,6 +78,12 @@ describe('chat store agent stream', () => {
           file_path: 'user_1/generated/產品 銷售.png',
           mime_type: 'image/png',
           size_bytes: 1024
+        }, {
+          id: 6,
+          file_name: '趨勢圖.svg',
+          file_path: 'user_1/generated/趨勢圖.svg',
+          mime_type: 'image/svg+xml',
+          size_bytes: 2048
         }]
       })
     ]))
@@ -98,6 +104,10 @@ describe('chat store agent stream', () => {
     const download = reply.get('.inline-image-download')
     expect(download.attributes('href')).toBe(chartUrl)
     expect(download.attributes('download')).toBe('產品 銷售.png')
+    const files = reply.findAll('.download-btn')
+    expect(files).toHaveLength(2)
+    expect(files[1].attributes('download')).toBe('趨勢圖.svg')
+    expect(files[1].attributes('href')).toBe('/chat_uploads/user_1/generated/' + encodeURIComponent('趨勢圖.svg'))
     expect(store.conversations.find((item) => item.id === '1')?.title).toBe('Generated title')
     expect(globalThis.fetch).toHaveBeenCalledWith(
       '/api/messages/11/stream?after_sequence=0',

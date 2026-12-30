@@ -50,6 +50,69 @@ def _wait_for_public_status(
     raise AssertionError(f"message {message_id} did not reach public status {expected}")
 
 
+def test_chart_retries_code_only_answer_and_attaches_all_outputs(client, monkeypatch, tmp_path):
+    import backend.main as main
+    import backend.tools as tools
+
+    monkeypatch.chdir(tmp_path)
+    calls = []
+
+    def agent(*, question, include_thinking):
+        calls.append(question)
+        if len(calls) == 1:
+            yield {"type": "answer", "data": "```python\nplt.pie([30, 70])\n```"}
+            return
+        output = tools.exec_python_tool.invoke({"code": """
+from matplotlib import pyplot as plt
+from PIL import Image
+plt.pie([30, 70])
+plt.show()
+plt.close()
+fig, ax = plt.subplots()
+ax.plot([2, 4])
+fig.savefig('line.svg')
+fig.savefig('line.pdf')
+plt.show()
+fig.show()
+plt.figure()
+plt.bar(['A', 'B'], [3, 7])
+Image.new('RGB', (20, 20)).save('other.webp')
+with open('interactive.html', 'w') as page:
+    page.write('<svg></svg>')
+"""})
+        assert "Traceback" not in output, output
+        yield {"type": "tool", "data": {"name": "exec_python_code", "id": "plot", "content": output}}
+        yield {"type": "answer", "data": "圖表已附上"}
+
+    monkeypatch.setattr(main, "get_agent", lambda **_: agent)
+    _, _, _, token = bootstrap_admin_and_user(client)
+    conversation = create_conversation(client, token, "產品佔比")
+    headers = auth_header(token)
+    created = client.post("/api/messages", headers=headers, data={
+        "content": "請繪製一個 30% 產品A佔比，70% 產品B佔比的圓餅圖",
+        "conversation_id": str(conversation),
+    })
+    message_id = created.json()["reply"]["id"]
+    stream = client.get(f"/api/messages/{message_id}/stream", headers=headers)
+    terminal = _parse_sse(stream.text)[-1]["data"]
+    assert terminal["type"] == "done"
+    files = terminal["payload"].get("files", [])
+    assert len(calls) == 2
+    assert sorted(f["mime_type"] for f in files) == [
+        "application/pdf", "image/png", "image/png", "image/svg+xml", "image/webp", "text/html",
+    ]
+    final = _wait_for_public_status(client, token, conversation, message_id, "completed")
+    assert final["files"] == files
+    assert "plt.pie" not in final["content"]
+    for file in files:
+        response = client.get("/chat_uploads/" + file["file_path"])
+        assert response.is_success and response.content
+        if file["mime_type"] == "image/png":
+            assert response.content.startswith(b"\x89PNG")
+        if file["mime_type"] in {"image/svg+xml", "text/html"}:
+            assert response.headers["content-disposition"].startswith("attachment")
+
+
 def test_akasha_publishes_partial_text_before_model_finishes(client, monkeypatch):
     import backend.main as main
     from langchain_ollama import ChatOllama

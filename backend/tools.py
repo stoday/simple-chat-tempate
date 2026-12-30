@@ -5,6 +5,7 @@ from akasha.agent.skills import load_skill_directory
 from akasha.helper import handle_model
 from calendar import monthrange
 from concurrent.futures import Future
+from contextlib import nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 import pandas as pd
@@ -20,6 +21,7 @@ from uuid import uuid4
 import rich
 import traceback
 from .database import get_connection, load_llm_config
+from .generated_files import script_workspace
 from .token_budget import AGENT_TIMEOUT_SECONDS, OLLAMA_CONTEXT, ToolBudget, budgeted, is_ollama
 from .sql_workflow import can_repair_sql, run_sql_workflow
 from .sql_results import SqlTables, sql_payload
@@ -892,15 +894,17 @@ def exec_python_code(code: str, output_path: str | None = None):
         env["HERANCHAT_SQL_RESULTS"] = reply.tables.manifest() if reply else "{}"
         
         runner = Path(__file__).with_name("chart_script_runner.py")
-        proc_result = subprocess.run(
-            [sys.executable, str(runner), str(script_file)],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            timeout=AGENT_TIMEOUT_SECONDS,
-            cwd=os.getcwd(),
-            env=env
-        )
+        workspace = script_workspace(output_dir) if reply_output is not None else nullcontext(Path.cwd())
+        with workspace as cwd:
+            proc_result = subprocess.run(
+                [sys.executable, str(runner.resolve()), str(script_file.resolve())],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=AGENT_TIMEOUT_SECONDS,
+                cwd=cwd,
+                env=env
+            )
         
         stdout = proc_result.stdout
         stderr = proc_result.stderr
@@ -971,7 +975,7 @@ exec_python_tool = akasha.create_tool(
        - 請務必將最終計算結果透過 `print()` 輸出到螢幕。
        - 若產生了檔案，請 `print(f'file_path: {path}')` 以便追蹤並提供下載。
     4) **繪圖規范**：
-       - 使用 matplotlib 的 `savefig` 將圖片儲存為 PNG。成功產出的圖片會自動附於回覆。
+       - 每張圖請使用不同檔名存檔。Matplotlib 可用 savefig，其他繪圖套件請匯出 PNG、SVG、PDF 或 HTML 等檔案。系統會自動附上下載連結。
        - Matplotlib 會自動使用 TaipeiSansTCBeta-Regular.ttf 補齊繁中文字形。圖名、座標軸、刻度和圖例可直接使用繁體中文。
     5) **常用函式庫**：提供 pandas, matplotlib, numpy, scikit-learn (sklearn), xlsxwriter 等。
     6) 若查詢有 result_ref，直接呼叫 df = load_sql_result('實際代號') 讀取完整 DataFrame，不需 import 此函式。
@@ -1116,9 +1120,12 @@ _CHAT_ROUTING_PROMPT = (
     "對話附件使用 upload_file_qa_tool。"
     "使用者明確要求畫圖、繪圖或以圖表呈現時，按以下順序執行："
     "需要禾聯資料時先查詢一次，保留原有期間、指標和範圍。成功取得資料後，"
-    "下一個工具必須是 exec_python_code，傳入 Python 程式碼字串 code 產出 PNG。"
+    "下一個工具必須是 exec_python_code，傳入 Python 程式碼字串 code 產出圖檔。"
     "有 result_ref 時只用 load_sql_result(代號) 取得完整資料，否則使用 result_markdown。"
-    "若已有使用者指定的數據，可直接從繪圖開始。圖檔由系統附上，繪圖成功後直接回覆。"
+    "若已有使用者指定的數據，必須直接呼叫 exec_python_code 繪圖，不能只回覆程式碼。"
+    "不論繪圖套件，每張圖都要存成獨立檔案供下載，依使用者指定格式，預設 PNG。"
+    "確認工具有產出圖檔才說繪圖成功。圖檔由系統附上，無須自行組合連結或列出程式碼。"
+    "若使用者只要求教學或程式碼，直接回答即可。"
     "若查詢失敗或資料為空，請如實說明。"
 )
 

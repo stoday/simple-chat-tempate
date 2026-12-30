@@ -6,6 +6,53 @@ import runpy
 import sys
 from importlib.machinery import PathFinder, SourceFileLoader
 from pathlib import Path
+from weakref import WeakSet
+
+
+_saved = WeakSet()
+
+
+def save_figure(figure, *args, **kwargs):
+    if figure in _saved and not figure.stale:
+        return
+    if not (figure.axes or figure.texts or figure.images or figure.patches or figure.artists):
+        return
+    root = Path(os.environ["CHAT_UPLOAD_ROOT"])
+    index = 1
+    while (path := root / f"chart-{index}.png").exists() or Path(path.name).exists():
+        index += 1
+    figure.savefig(path, format="png", bbox_inches="tight")
+
+
+def save_open_figures(*args, **kwargs):
+    if "matplotlib.pyplot" in sys.modules:
+        from matplotlib._pylab_helpers import Gcf
+
+        for manager in Gcf.get_all_fig_managers():
+            save_figure(manager.canvas.figure)
+
+
+class FigureLoader(SourceFileLoader):
+    def exec_module(self, module):
+        super().exec_module(module)
+        if module.__name__ == "matplotlib.pyplot":
+            module.show = save_open_figures
+            return
+
+        original_save = module.Figure.savefig
+
+        def savefig(figure, fname, *args, **kwargs):
+            result = original_save(figure, fname, *args, **kwargs)
+            # A buffer used internally by a library isn't a downloadable file.
+            if isinstance(fname, (str, os.PathLike)):
+                path = Path(fname).resolve()
+                if any(path.is_relative_to(root) for root in (Path.cwd(), Path(os.environ["CHAT_UPLOAD_ROOT"]))):
+                    _saved.add(figure)
+                    figure.stale = False
+            return result
+
+        module.Figure.savefig = savefig
+        module.Figure.show = save_figure
 
 
 class ChartFontLoader(SourceFileLoader):
@@ -32,11 +79,12 @@ class ChartFontLoader(SourceFileLoader):
 
 class ChartFontFinder:
     def find_spec(self, fullname, path=None, target=None):
-        if fullname != "matplotlib":
+        if fullname not in {"matplotlib", "matplotlib.figure", "matplotlib.pyplot"}:
             return None
         spec = PathFinder.find_spec(fullname, path, target)
         if spec is not None and isinstance(spec.loader, SourceFileLoader):
-            spec.loader = ChartFontLoader(fullname, spec.loader.path)
+            loader = ChartFontLoader if fullname == "matplotlib" else FigureLoader
+            spec.loader = loader(fullname, spec.loader.path)
         return spec
 
 
@@ -72,3 +120,4 @@ if __name__ == "__main__":
     runpy.run_path(str(script), run_name="__main__", init_globals={
         "load_sql_result": load_sql_result, "export_sql_excel": export_sql_excel,
     })
+    save_open_figures()

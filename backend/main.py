@@ -28,6 +28,7 @@ from pydantic import BaseModel, EmailStr, Field, validator
 from .database import get_connection, get_db, init_db, load_llm_config
 from .token_budget import AGENT_TIMEOUT_SECONDS, OLLAMA_CONTEXT, PROFILES, TOOL_PROFILES, budgeted, is_gemma26, is_ollama
 from .conversation_history import prepare_history
+from .generated_files import GENERATED_FILE_TYPES
 from .role_policy import DEFAULT_EXAMPLE, ROLE_EXAMPLES, role_prompt
 from .rag_state import (
     get_index_status,
@@ -73,7 +74,7 @@ bearer_scheme = HTTPBearer(auto_error=False)
 _config_data = {}
 _allowed_origins = ["http://localhost:5173"]  # 預設值
 _api_title = "SimpleChat Auth API"  # 預設值
-_api_version = "1.12.0"  # config.toml 無法載入時的版本
+_api_version = "1.12.1"  # config.toml 無法載入時的版本
 
 try:
     import tomli
@@ -443,7 +444,19 @@ BASE_DIR = Path(__file__).resolve().parent
 APP_CONFIG_PATH = Path(os.environ.get("APP_CONFIG_PATH", BASE_DIR.parent / "config.toml"))
 UPLOAD_ROOT = Path(os.environ.get("CHAT_UPLOAD_ROOT", BASE_DIR / "chat_uploads"))
 UPLOAD_ROOT.mkdir(parents=True, exist_ok=True)
-app.mount("/chat_uploads", StaticFiles(directory=str(UPLOAD_ROOT)), name="chat_uploads")
+
+
+class ChatUploads(StaticFiles):
+    async def get_response(self, path, scope):
+        response = await super().get_response(path, scope)
+        if Path(path).suffix.lower() in {".svg", ".svgz", ".htm", ".html"}:
+            response.headers["Content-Disposition"] = "attachment"
+            response.headers["Content-Security-Policy"] = "sandbox"
+            response.headers["X-Content-Type-Options"] = "nosniff"
+        return response
+
+
+app.mount("/chat_uploads", ChatUploads(directory=str(UPLOAD_ROOT)), name="chat_uploads")
 RAG_UPLOAD_ROOT = Path(os.environ.get("RAG_UPLOAD_ROOT", BASE_DIR / "rag_files"))
 RAG_UPLOAD_ROOT.mkdir(parents=True, exist_ok=True)
 SIMULATED_REPLY_DELAY = float(os.environ.get("SIMULATED_REPLY_DELAY", "1.5"))
@@ -1162,15 +1175,13 @@ def persist_assistant_files(
     return saved_files
 
 
-GENERATED_FILE_TYPES = {
-    ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-    ".csv": "text/csv",
-    ".png": "image/png",
-    ".jpg": "image/jpeg",
-    ".jpeg": "image/jpeg",
-    ".gif": "image/gif",
-    ".webp": "image/webp",
-}
+def _needs_chart_retry(question: str, answer: str) -> bool:
+    if re.search(r"程式碼|原始碼|教學|如何|怎麼|不要|不用|不必|無需|不需|\b(?:code|how to)\b", question, re.I):
+        return False
+    return bool(
+        re.search(r"繪製|繪圖|畫.*圖|圖表|製圖|\b(?:plot|draw|chart|graph)\b", question, re.I)
+        and re.search(r"```(?:python|py)\b|matplotlib|plt\.|savefig\(|plotly|seaborn", answer, re.I)
+    )
 
 
 def _document_context(db, cfg, question, result_queue):
@@ -1284,7 +1295,7 @@ def build_reply(
 - 當前使用者：id={owner_user_id}, name={display_name}, role={role}
 - 對話上傳目錄：{user_upload_dir.as_posix() if user_upload_dir else "未提供"}
 - 用 exec_python_code 產出檔案時，請存到 `./backend/chat_uploads/檔名`。工具會代入本次回覆的輸出目錄，程式檔或指令檔請勿放在此目錄。
-- 如果回答問題的中間有使用到 Python 程式碼或是 SQL 指令，請將 Python 程式碼或 SQL 指令直接至於回覆的最下方，說明回答問題的時候有使用到這些程式或指令，方便使用者了解或除錯。Python 程式碼顯示時請用 ```python ... ``` 包起來，SQL 指令則請用 ```sql ... ``` 包起來，以便系統進行語法高亮顯示。
+- 使用者要求繪圖時，請實際呼叫 exec_python_code 產生可下載檔案，除非只要求範例或教學。其他任務若使用 Python 或 SQL，請將程式碼附在回覆最下方，以 ```python 或 ```sql 標示。
 
 # 上傳檔案資訊 (可用於 upload_file_qa_tool)
 {files_block}
@@ -1314,12 +1325,22 @@ def build_reply(
             result_queue.put(("event", ("answer_delta", payload)))
 
         seen_tool_calls: set[str] = set()
-        for chunk in stream_answer(agent, prompt, emit_answer):
-            for event_type, payload in translate_agent_event(chunk, seen_tool_calls):
-                if event_type == "answer_delta":
-                    emit_answer(payload)
-                else:
-                    result_queue.put(("event", (event_type, payload)))
+        for attempt in range(2):
+            for chunk in stream_answer(agent, prompt, emit_answer):
+                for event_type, payload in translate_agent_event(chunk, seen_tool_calls):
+                    if event_type == "answer_delta":
+                        emit_answer(payload)
+                    else:
+                        result_queue.put(("event", (event_type, payload)))
+            # Never execute Markdown from the answer or replay completed tool calls.
+            if seen_tool_calls or not _needs_chart_retry(text, response_text):
+                break
+            if attempt:
+                emit_answer({"delta": "\n\n本次未產生可下載的圖檔。"})
+                break
+            prompt += "\n上次只回覆程式碼。請立即呼叫 exec_python_code 實際繪圖並存檔，再回覆結果。"
+            agent = get_agent(stream=True)
+            emit_answer({"delta": "", "replace": True})
     finally:
         python_reply_output_dir.reset(output_token)
 

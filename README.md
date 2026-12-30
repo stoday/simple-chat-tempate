@@ -1,6 +1,6 @@
 # HeranChat
 
-> 文件更新 2026-12-30（台北時間）｜適用版本 HeranChat **v1.12.0**
+> 文件更新 2026-12-30（台北時間）｜適用版本 HeranChat **v1.12.1**
 
 HeranChat 提供多使用者對話、文件檢索、Text-to-SQL 與即時串流。
 
@@ -54,7 +54,7 @@ Ollama 的工具回傳共用預算。過長的 Python 輸出保留首尾並標�
 
 | 工作 | 操作文件 |
 |---|---|
-| v1.12.0 版本與部署 | [版本說明](docs/RELEASE_1.12.0.md) · [GitLab 舊站升級](docs/GITLAB_UPGRADE.md) |
+| v1.12.1 版本與部署 | [版本說明](docs/RELEASE_1.12.1.md) · [GitLab 舊站升級](docs/GITLAB_UPGRADE.md) |
 | v1.10.0 版本與操作 | [升級與功能說明](docs/RELEASE_1.10.0.md) · [程式交接簡報](docs/HeranChat-Handover.html) · [功能教學](docs/TUTORIALS.md) |
 | v1.9.2 或更舊的 Docker 主機首次升級 | **先讀 [ChromaDB 遷移](docs/CHROMADB_MIGRATION.md)，先保留舊容器，再備份、搬移、重建** |
 | 新裝 Docker、Ollama、GPU 或備份 | [Linux 部署與驗收](docs/CENTOS_GPU_DOCKER_DEPLOYMENT.md) |
